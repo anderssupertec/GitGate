@@ -24,6 +24,7 @@ const (
 type HTTPClient struct {
 	owner      string
 	repository string
+	branch     string
 	token      string
 	httpClient *http.Client
 	baseURL    string
@@ -39,7 +40,36 @@ type apiErrorResponse struct {
 	Message string `json:"message"`
 }
 
-func NewHTTPClient(controlRepo, token string, httpClient *http.Client) (*HTTPClient, error) {
+// NewHTTPClient creates a GitHub HTTP client using the repository's default branch.
+func NewHTTPClient(
+	controlRepo string,
+	token string,
+	httpClient *http.Client,
+) (*HTTPClient, error) {
+	return newHTTPClient(controlRepo, "", token, httpClient)
+}
+
+// NewHTTPClientForBranch creates a GitHub HTTP client using an explicit branch.
+func NewHTTPClientForBranch(
+	controlRepo string,
+	branch string,
+	token string,
+	httpClient *http.Client,
+) (*HTTPClient, error) {
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		return nil, fmt.Errorf("GitHub branch is required")
+	}
+
+	return newHTTPClient(controlRepo, branch, token, httpClient)
+}
+
+func newHTTPClient(
+	controlRepo string,
+	branch string,
+	token string,
+	httpClient *http.Client,
+) (*HTTPClient, error) {
 	parts := strings.Split(strings.TrimSpace(controlRepo), "/")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 		return nil, fmt.Errorf("control repository must have owner/repository format")
@@ -67,6 +97,7 @@ func NewHTTPClient(controlRepo, token string, httpClient *http.Client) (*HTTPCli
 	return &HTTPClient{
 		owner:      parts[0],
 		repository: parts[1],
+		branch:     branch,
 		token:      token,
 		httpClient: &safeHTTPClient,
 		baseURL:    githubAPIBaseURL,

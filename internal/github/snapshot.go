@@ -30,7 +30,7 @@ type commitResponse struct {
 	SHA string `json:"sha"`
 }
 
-// BeginSnapshot resolves the latest commit of the repository's default branch
+// BeginSnapshot resolves the latest commit of the configured branch
 // and returns a reader pinned to that commit.
 func (c *HTTPClient) BeginSnapshot(ctx context.Context) (Snapshot, error) {
 	if c == nil {
@@ -44,12 +44,21 @@ func (c *HTTPClient) BeginSnapshot(ctx context.Context) (Snapshot, error) {
 	endpoint := strings.TrimRight(c.baseURL, "/") +
 		"/repos/" + url.PathEscape(c.owner) +
 		"/" + url.PathEscape(c.repository) +
-		"/commits?per_page=1"
+		"/commits"
 
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create GitHub snapshot request: %w", err)
 	}
+
+	query := request.URL.Query()
+	query.Set("per_page", "1")
+
+	if c.branch != "" {
+		query.Set("sha", c.branch)
+	}
+
+	request.URL.RawQuery = query.Encode()
 
 	c.setRequestHeaders(request)
 
@@ -74,6 +83,13 @@ func (c *HTTPClient) BeginSnapshot(ctx context.Context) (Snapshot, error) {
 	}
 
 	if len(commits) == 0 {
+		if c.branch != "" {
+			return nil, fmt.Errorf(
+				"GitHub branch %q has no commits",
+				c.branch,
+			)
+		}
+
 		return nil, fmt.Errorf("GitHub default branch has no commits")
 	}
 

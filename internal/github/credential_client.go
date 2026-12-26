@@ -25,3 +25,28 @@ func NewHTTPClientFromCredential(
 
 	return client, nil
 }
+
+// NewHTTPClientFromCredentialForBranch creates a GitHub HTTP client
+// using the stored credential and an explicitly configured branch.
+func NewHTTPClientFromCredentialForBranch(
+	controlRepo string,
+	branch string,
+	httpClient *http.Client,
+) (*HTTPClient, error) {
+	token, err := credentials.ReadGitHubToken()
+	if err != nil {
+		return nil, fmt.Errorf("load GitHub credential: %w", err)
+	}
+
+	client, err := NewHTTPClientForBranch(
+		controlRepo,
+		branch,
+		token,
+		httpClient,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return client, nil
+}
