@@ -28,9 +28,9 @@ secrets/
 credentials/
 
 # Runtime state and logs
-data/
-state/
-logs/
+/data/
+/state/
+/logs/
 *.log
 
 # IDE and editor files
