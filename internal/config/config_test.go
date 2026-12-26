@@ -12,7 +12,6 @@ func validConfig() Config {
 	return Config{
 		ServerID:     "550e8400-e29b-41d4-a716-446655440000",
 		ControlRepo:  "organization/gitgate-control",
-		Token:        "test-token",
 		FirewallMode: domain.FirewallModeSecure,
 		PollInterval: 30 * time.Second,
 		StatePath:    "C:\\ProgramData\\GitGate\\state.jsonl",
@@ -95,20 +94,6 @@ func TestConfigValidateRejectsInvalidFields(t *testing.T) {
 				c.ControlRepo = "owner/repo name"
 			},
 			want: "whitespace",
-		},
-		{
-			name: "empty token",
-			modify: func(c *Config) {
-				c.Token = ""
-			},
-			want: "token is required",
-		},
-		{
-			name: "whitespace token",
-			modify: func(c *Config) {
-				c.Token = "   "
-			},
-			want: "token is required",
 		},
 		{
 			name: "unsupported firewall mode",

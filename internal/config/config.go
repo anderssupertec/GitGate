@@ -13,7 +13,6 @@ import (
 type Config struct {
 	ServerID    string
 	ControlRepo string
-	Token       string
 
 	FirewallMode domain.FirewallMode
 
@@ -29,10 +28,6 @@ func (c Config) Validate() error {
 
 	if err := validateControlRepo(c.ControlRepo); err != nil {
 		return err
-	}
-
-	if strings.TrimSpace(c.Token) == "" {
-		return errors.New("GitHub token is required")
 	}
 
 	switch c.FirewallMode {
