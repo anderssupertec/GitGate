@@ -41,7 +41,6 @@ func (m *mockPollerSnapshot) LoadServers(
 	if m.base.serversErr != nil {
 		return nil, m.base.serversErr
 	}
-
 	return m.base.servers, nil
 }
 
@@ -51,7 +50,6 @@ func (m *mockPollerSnapshot) ListAccessFiles(
 	if m.base.filesErr != nil {
 		return nil, m.base.filesErr
 	}
-
 	return m.base.files, nil
 }
 
@@ -62,7 +60,6 @@ func (m *mockPollerSnapshot) LoadAccessEvents(
 	if m.base.accessEventsErr != nil {
 		return nil, m.base.accessEventsErr
 	}
-
 	return m.base.events[userFile], nil
 }
 
@@ -76,7 +73,8 @@ func newPollerTest(t *testing.T) (
 	client := &mockPollerClient{
 		servers: []domain.Server{
 			{
-				ID:     "server-001",
+				Name:   "server-001",
+				ID:     testServerUUID,
 				Status: domain.ServerStatusActive,
 			},
 		},
@@ -103,6 +101,7 @@ func newPollerTest(t *testing.T) (
 		Client:   client,
 		Store:    openExpiryTestStore(t),
 		Firewall: fw,
+		ServerID: testServerUUID,
 	}
 
 	return poller, fw, client
@@ -127,11 +126,7 @@ func TestPollerAcceptsAndReconcilesGrants(t *testing.T) {
 	}
 
 	if grants[0].Status != domain.GrantStatusActive {
-		t.Errorf(
-			"grant status = %q, want %q",
-			grants[0].Status,
-			domain.GrantStatusActive,
-		)
+		t.Errorf("grant status = %q, want %q", grants[0].Status, domain.GrantStatusActive)
 	}
 
 	if !grants[0].FirstSeenAt.Equal(now) {
@@ -145,6 +140,67 @@ func TestPollerAcceptsAndReconcilesGrants(t *testing.T) {
 	if len(fw.allowed) != 1 {
 		t.Errorf("Allow calls = %d, want 1", len(fw.allowed))
 	}
+}
+
+func TestPollerSkipsEventsForOtherServers(t *testing.T) {
+	poller, fw, client := newPollerTest(t)
+
+	otherUUID := "550e8400-e29b-41d4-a716-446655440002"
+	client.servers = append(client.servers, domain.Server{
+		Name:   "server-002",
+		ID:     otherUUID,
+		Status: domain.ServerStatusActive,
+	})
+	client.events["access/alice.yaml"] = []domain.AccessEvent{
+		{
+			ID: "000002",
+			Targets: domain.TargetSelector{
+				Servers: []string{"server-002"},
+			},
+			SourceIP: netip.MustParseAddr("203.0.113.20"),
+			Protocol: domain.ProtocolTCP,
+			Ports:    []uint16{443},
+			Duration: time.Hour,
+		},
+	}
+
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+
+	if err := poller.PollOnce(context.Background(), now); err != nil {
+		t.Fatalf("PollOnce() error = %v", err)
+	}
+
+	grants, err := poller.Store.LoadGrants(context.Background())
+	if err != nil {
+		t.Fatalf("LoadGrants() error = %v", err)
+	}
+
+	if len(grants) != 0 {
+		t.Fatalf("grants count = %d, want 0", len(grants))
+	}
+
+	if len(fw.allowed) != 0 {
+		t.Errorf("Allow calls = %d, want 0", len(fw.allowed))
+	}
+}
+
+func TestPollerRejectsLocalServerMissingFromInventory(t *testing.T) {
+	poller, fw, client := newPollerTest(t)
+	poller.ServerID = "550e8400-e29b-41d4-a716-446655440099"
+
+	err := poller.PollOnce(
+		context.Background(),
+		time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC),
+	)
+	if err == nil {
+		t.Fatal("PollOnce() error = nil, want missing local server error")
+	}
+
+	if len(fw.allowed) != 0 {
+		t.Errorf("Allow calls = %d, want 0", len(fw.allowed))
+	}
+
+	_ = client
 }
 
 func TestPollerSkipsPreviouslyAcceptedEvents(t *testing.T) {
@@ -172,26 +228,15 @@ func TestPollerSkipsPreviouslyAcceptedEvents(t *testing.T) {
 	}
 
 	if !grants[0].FirstSeenAt.Equal(firstPoll) {
-		t.Errorf(
-			"FirstSeenAt = %v, want original value %v",
-			grants[0].FirstSeenAt,
-			firstPoll,
-		)
+		t.Errorf("FirstSeenAt = %v, want original value %v", grants[0].FirstSeenAt, firstPoll)
 	}
 
 	if want := firstPoll.Add(time.Hour); !grants[0].ExpiresAt.Equal(want) {
-		t.Errorf(
-			"ExpiresAt = %v, want original expiry %v",
-			grants[0].ExpiresAt,
-			want,
-		)
+		t.Errorf("ExpiresAt = %v, want original expiry %v", grants[0].ExpiresAt, want)
 	}
 
 	if len(fw.allowed) != 2 {
-		t.Errorf(
-			"Allow calls = %d, want 2 (idempotent reconciliation)",
-			len(fw.allowed),
-		)
+		t.Errorf("Allow calls = %d, want 2 (idempotent reconciliation)", len(fw.allowed))
 	}
 }
 
@@ -209,10 +254,7 @@ func TestPollerRejectsModifiedEvent(t *testing.T) {
 	err := poller.PollOnce(context.Background(), now.Add(time.Minute))
 
 	if !errors.Is(err, access.ErrEventIntegrityViolation) {
-		t.Fatalf(
-			"second PollOnce() error = %v, want ErrEventIntegrityViolation",
-			err,
-		)
+		t.Fatalf("second PollOnce() error = %v, want ErrEventIntegrityViolation", err)
 	}
 
 	grants, loadErr := poller.Store.LoadGrants(context.Background())
@@ -225,20 +267,15 @@ func TestPollerRejectsModifiedEvent(t *testing.T) {
 	}
 
 	if len(fw.allowed) != 1 {
-		t.Errorf(
-			"Allow calls = %d, want 1 (second reconciliation must not run)",
-			len(fw.allowed),
-		)
+		t.Errorf("Allow calls = %d, want 1 (second reconciliation must not run)", len(fw.allowed))
 	}
 }
 
 func TestPollerDoesNotReconcileWhenSnapshotCreationFails(t *testing.T) {
-	poller, fw, client := newPollerTest(t)
+	poller, fw, _ := newPollerTest(t)
 
 	expectedErr := errors.New("simulated snapshot creation failure")
-
 	poller.Client = &failingSnapshotClient{err: expectedErr}
-	_ = client
 
 	err := poller.PollOnce(
 		context.Background(),
@@ -252,7 +289,6 @@ func TestPollerDoesNotReconcileWhenSnapshotCreationFails(t *testing.T) {
 	if len(fw.allowed) != 0 {
 		t.Errorf("Allow calls = %d, want 0", len(fw.allowed))
 	}
-
 	if len(fw.denied) != 0 {
 		t.Errorf("Deny calls = %d, want 0", len(fw.denied))
 	}
@@ -286,7 +322,6 @@ func TestPollerDoesNotReconcileWhenInventoryLoadFails(t *testing.T) {
 	if len(fw.allowed) != 0 {
 		t.Errorf("Allow calls = %d, want 0", len(fw.allowed))
 	}
-
 	if len(fw.denied) != 0 {
 		t.Errorf("Deny calls = %d, want 0", len(fw.denied))
 	}
@@ -310,7 +345,6 @@ func TestPollerDoesNotReconcileWhenAccessFileListingFails(t *testing.T) {
 	if len(fw.allowed) != 0 {
 		t.Errorf("Allow calls = %d, want 0", len(fw.allowed))
 	}
-
 	if len(fw.denied) != 0 {
 		t.Errorf("Deny calls = %d, want 0", len(fw.denied))
 	}
@@ -334,7 +368,6 @@ func TestPollerDoesNotReconcileWhenAccessEventLoadFails(t *testing.T) {
 	if len(fw.allowed) != 0 {
 		t.Errorf("Allow calls = %d, want 0", len(fw.allowed))
 	}
-
 	if len(fw.denied) != 0 {
 		t.Errorf("Deny calls = %d, want 0", len(fw.denied))
 	}
@@ -342,7 +375,6 @@ func TestPollerDoesNotReconcileWhenAccessEventLoadFails(t *testing.T) {
 
 func TestPollerRejectsNilSnapshot(t *testing.T) {
 	poller, fw, _ := newPollerTest(t)
-
 	poller.Client = nilSnapshotClient{}
 
 	err := poller.PollOnce(
@@ -357,7 +389,6 @@ func TestPollerRejectsNilSnapshot(t *testing.T) {
 	if len(fw.allowed) != 0 {
 		t.Errorf("Allow calls = %d, want 0", len(fw.allowed))
 	}
-
 	if len(fw.denied) != 0 {
 		t.Errorf("Deny calls = %d, want 0", len(fw.denied))
 	}

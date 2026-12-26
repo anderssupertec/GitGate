@@ -9,6 +9,8 @@ import (
 	"github.com/anderssupertec/GitGate/internal/domain"
 )
 
+const testServerID = "550e8400-e29b-41d4-a716-446655440001"
+
 func TestAcceptEventCreatesNewGrant(t *testing.T) {
 	identity := domain.EventIdentity{
 		UserFile: "users/alice.json",
@@ -27,7 +29,11 @@ func TestAcceptEventCreatesNewGrant(t *testing.T) {
 	}
 
 	servers := []domain.Server{
-		{ID: "server-001", Status: domain.ServerStatusActive},
+		{
+			Name:   "server-001",
+			ID:     testServerID,
+			Status: domain.ServerStatusActive,
+		},
 	}
 
 	firstSeenAt := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
@@ -64,7 +70,11 @@ func TestAcceptEventRejectsDuplicate(t *testing.T) {
 	}
 
 	servers := []domain.Server{
-		{ID: "server-001", Status: domain.ServerStatusActive},
+		{
+			Name:   "server-001",
+			ID:     testServerID,
+			Status: domain.ServerStatusActive,
+		},
 	}
 
 	firstSeenAt := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
@@ -105,7 +115,11 @@ func TestAcceptEventRejectsModifiedDuplicate(t *testing.T) {
 	}
 
 	servers := []domain.Server{
-		{ID: "server-001", Status: domain.ServerStatusActive},
+		{
+			Name:   "server-001",
+			ID:     testServerID,
+			Status: domain.ServerStatusActive,
+		},
 	}
 
 	original, err := CreateGrant(

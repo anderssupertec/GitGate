@@ -14,19 +14,15 @@ import (
 	"github.com/anderssupertec/GitGate/internal/state"
 )
 
-// Poller synchronizes GitHub access events with the local grant ledger
-// and firewall state.
 type Poller struct {
 	Client   github.Client
 	Store    state.StateStore
 	Firewall firewall.Firewall
+	ServerID string
 
 	mu sync.Mutex
 }
 
-// PollOnce performs one complete synchronization cycle.
-// All GitHub reads in one cycle use the same immutable commit snapshot.
-// Concurrent calls on the same Poller are serialized.
 func (p *Poller) PollOnce(ctx context.Context, now time.Time) error {
 	if p == nil {
 		return errors.New("poller is required")
@@ -47,6 +43,9 @@ func (p *Poller) PollOnce(ctx context.Context, now time.Time) error {
 	if now.IsZero() {
 		return errors.New("poll time is required")
 	}
+	if p.ServerID == "" {
+		return errors.New("local server ID is required")
+	}
 
 	snapshot, err := p.Client.BeginSnapshot(ctx)
 	if err != nil {
@@ -61,6 +60,33 @@ func (p *Poller) PollOnce(ctx context.Context, now time.Time) error {
 		return fmt.Errorf("load server inventory: %w", err)
 	}
 
+	if err := access.ValidateInventory(servers); err != nil {
+		return fmt.Errorf("validate server inventory: %w", err)
+	}
+
+	var localServer domain.Server
+	localServerFound := false
+
+	for _, server := range servers {
+		if server.ID == p.ServerID {
+			localServer = server
+			localServerFound = true
+			break
+		}
+	}
+
+	if !localServerFound {
+		return fmt.Errorf("local server %q was not found in inventory", p.ServerID)
+	}
+
+	if localServer.Status != domain.ServerStatusActive {
+		return fmt.Errorf(
+			"local server %q is not active: status %q",
+			p.ServerID,
+			localServer.Status,
+		)
+	}
+
 	files, err := snapshot.ListAccessFiles(ctx)
 	if err != nil {
 		return fmt.Errorf("list access files: %w", err)
@@ -73,17 +99,39 @@ func (p *Poller) PollOnce(ctx context.Context, now time.Time) error {
 		}
 
 		for _, event := range events {
+			resolved, err := access.ResolveTargets(event.Targets, servers)
+			if err != nil {
+				return fmt.Errorf(
+					"resolve targets for event %q from %q: %w",
+					event.ID,
+					userFile,
+					err,
+				)
+			}
+
+			targetsLocalServer := false
+			for _, server := range resolved {
+				if server.ID == localServer.ID {
+					targetsLocalServer = true
+					break
+				}
+			}
+
+			if !targetsLocalServer {
+				continue
+			}
+
 			identity := domain.EventIdentity{
 				UserFile: userFile,
 				EventID:  event.ID,
 			}
 
-			_, err := AcceptAndStoreGrant(
+			_, err = AcceptAndStoreGrant(
 				ctx,
 				p.Store,
 				identity,
 				event,
-				servers,
+				[]domain.Server{localServer},
 				now,
 			)
 			if err != nil {

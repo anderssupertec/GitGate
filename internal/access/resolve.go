@@ -7,16 +7,19 @@ import (
 	"github.com/anderssupertec/GitGate/internal/domain"
 )
 
-// ResolveTargets resolves server IDs and tags into a fixed list of active servers.
-// A server matches if its ID is explicitly selected or it has any selected tag.
-func ResolveTargets(selector domain.TargetSelector, servers []domain.Server) ([]domain.Server, error) {
+// ResolveTargets resolves inventory names and tags into active servers.
+// A server matches if its name is explicitly selected or it has any selected tag.
+func ResolveTargets(
+	selector domain.TargetSelector,
+	servers []domain.Server,
+) ([]domain.Server, error) {
 	if len(selector.Servers) == 0 && len(selector.Tags) == 0 {
-		return nil, errors.New("at least one server ID or tag is required")
+		return nil, errors.New("at least one server name or tag is required")
 	}
 
-	serverIDs := make(map[string]struct{}, len(selector.Servers))
-	for _, id := range selector.Servers {
-		serverIDs[id] = struct{}{}
+	serverNames := make(map[string]struct{}, len(selector.Servers))
+	for _, name := range selector.Servers {
+		serverNames[name] = struct{}{}
 	}
 
 	tags := make(map[string]struct{}, len(selector.Tags))
@@ -31,7 +34,7 @@ func ResolveTargets(selector domain.TargetSelector, servers []domain.Server) ([]
 			continue
 		}
 
-		_, selectedByID := serverIDs[server.ID]
+		_, selectedByName := serverNames[server.Name]
 		selectedByTag := false
 
 		for _, tag := range server.Tags {
@@ -41,7 +44,7 @@ func ResolveTargets(selector domain.TargetSelector, servers []domain.Server) ([]
 			}
 		}
 
-		if selectedByID || selectedByTag {
+		if selectedByName || selectedByTag {
 			resolved = append(resolved, server)
 		}
 	}

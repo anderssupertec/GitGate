@@ -9,6 +9,7 @@ import (
 )
 
 type inventoryServerYAML struct {
+	ID     string              `yaml:"id"`
 	Status domain.ServerStatus `yaml:"status"`
 	Tags   []string            `yaml:"tags"`
 }
@@ -29,20 +30,21 @@ func DecodeInventory(data []byte) ([]domain.Server, error) {
 		return nil, fmt.Errorf("decode inventory: servers map is required")
 	}
 
-	ids := make([]string, 0, len(decoded.Servers))
-	for id := range decoded.Servers {
-		ids = append(ids, id)
+	names := make([]string, 0, len(decoded.Servers))
+	for name := range decoded.Servers {
+		names = append(names, name)
 	}
 
-	sort.Strings(ids)
+	sort.Strings(names)
 
-	servers := make([]domain.Server, 0, len(ids))
+	servers := make([]domain.Server, 0, len(names))
 
-	for _, id := range ids {
-		entry := decoded.Servers[id]
+	for _, name := range names {
+		entry := decoded.Servers[name]
 
 		servers = append(servers, domain.Server{
-			ID:     id,
+			Name:   name,
+			ID:     entry.ID,
 			Status: entry.Status,
 			Tags:   entry.Tags,
 		})

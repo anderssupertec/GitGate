@@ -42,7 +42,14 @@ func (s *recordingSnapshot) LoadServers(
 	ctx context.Context,
 ) ([]domain.Server, error) {
 	s.serversCalls++
-	return []domain.Server{}, nil
+
+	return []domain.Server{
+		{
+			Name:   "server-001",
+			ID:     testServerUUID,
+			Status: domain.ServerStatusActive,
+		},
+	}, nil
 }
 
 func (s *recordingSnapshot) ListAccessFiles(

@@ -10,29 +10,33 @@ import (
 func TestResolveTargets(t *testing.T) {
 	servers := []domain.Server{
 		{
-			ID:     "server-003",
+			Name:   "vps-03",
+			ID:     "650e8400-e29b-41d4-a716-446655440003",
 			Status: domain.ServerStatusActive,
 			Tags:   []string{"database"},
 		},
 		{
-			ID:     "server-001",
+			Name:   "vps-01",
+			ID:     "550e8400-e29b-41d4-a716-446655440001",
 			Status: domain.ServerStatusActive,
 			Tags:   []string{"production", "web"},
 		},
 		{
-			ID:     "server-002",
+			Name:   "vps-02",
+			ID:     "550e8400-e29b-41d4-a716-446655440002",
 			Status: domain.ServerStatusActive,
 			Tags:   []string{"production"},
 		},
 		{
-			ID:     "server-004",
+			Name:   "vps-04",
+			ID:     "550e8400-e29b-41d4-a716-446655440004",
 			Status: domain.ServerStatusDisabled,
 			Tags:   []string{"production"},
 		},
 	}
 
 	selector := domain.TargetSelector{
-		Servers: []string{"server-003"},
+		Servers: []string{"vps-03"},
 		Tags:    []string{"production"},
 	}
 
@@ -41,7 +45,11 @@ func TestResolveTargets(t *testing.T) {
 		t.Fatalf("ResolveTargets() error = %v", err)
 	}
 
-	want := []string{"server-001", "server-002", "server-003"}
+	want := []string{
+		"550e8400-e29b-41d4-a716-446655440001",
+		"550e8400-e29b-41d4-a716-446655440002",
+		"650e8400-e29b-41d4-a716-446655440003",
+	}
 
 	got := make([]string, len(resolved))
 	for i, server := range resolved {
@@ -56,7 +64,8 @@ func TestResolveTargets(t *testing.T) {
 func TestResolveTargetsRejectsEmptySelector(t *testing.T) {
 	_, err := ResolveTargets(domain.TargetSelector{}, []domain.Server{
 		{
-			ID:     "server-001",
+			Name:   "vps-01",
+			ID:     "550e8400-e29b-41d4-a716-446655440001",
 			Status: domain.ServerStatusActive,
 		},
 	})
@@ -69,14 +78,15 @@ func TestResolveTargetsRejectsEmptySelector(t *testing.T) {
 func TestResolveTargetsRejectsNoMatches(t *testing.T) {
 	servers := []domain.Server{
 		{
-			ID:     "server-001",
+			Name:   "vps-01",
+			ID:     "550e8400-e29b-41d4-a716-446655440001",
 			Status: domain.ServerStatusActive,
 			Tags:   []string{"production"},
 		},
 	}
 
 	selector := domain.TargetSelector{
-		Servers: []string{"server-999"},
+		Servers: []string{"vps-999"},
 	}
 
 	_, err := ResolveTargets(selector, servers)
@@ -88,7 +98,8 @@ func TestResolveTargetsRejectsNoMatches(t *testing.T) {
 func TestResolveTargetsExcludesDisabledServers(t *testing.T) {
 	servers := []domain.Server{
 		{
-			ID:     "server-001",
+			Name:   "vps-01",
+			ID:     "550e8400-e29b-41d4-a716-446655440001",
 			Status: domain.ServerStatusDisabled,
 			Tags:   []string{"production"},
 		},

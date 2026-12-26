@@ -25,17 +25,20 @@ func TestCreateGrant(t *testing.T) {
 
 	servers := []domain.Server{
 		{
-			ID:     "server-002",
+			Name:   "server-002",
+			ID:     "550e8400-e29b-41d4-a716-446655440002",
 			Status: domain.ServerStatusActive,
 			Tags:   []string{"production"},
 		},
 		{
-			ID:     "server-001",
+			Name:   "server-001",
+			ID:     "550e8400-e29b-41d4-a716-446655440001",
 			Status: domain.ServerStatusActive,
 			Tags:   []string{"production"},
 		},
 		{
-			ID:     "server-003",
+			Name:   "server-003",
+			ID:     "550e8400-e29b-41d4-a716-446655440003",
 			Status: domain.ServerStatusDisabled,
 			Tags:   []string{"production"},
 		},
@@ -69,25 +72,25 @@ func TestCreateGrant(t *testing.T) {
 
 	wantResources := []domain.Resource{
 		{
-			ServerID:        "server-001",
+			ServerID:        "550e8400-e29b-41d4-a716-446655440001",
 			SourceIP:        event.SourceIP,
 			Protocol:        domain.ProtocolTCP,
 			DestinationPort: 22,
 		},
 		{
-			ServerID:        "server-001",
+			ServerID:        "550e8400-e29b-41d4-a716-446655440001",
 			SourceIP:        event.SourceIP,
 			Protocol:        domain.ProtocolTCP,
 			DestinationPort: 443,
 		},
 		{
-			ServerID:        "server-002",
+			ServerID:        "550e8400-e29b-41d4-a716-446655440002",
 			SourceIP:        event.SourceIP,
 			Protocol:        domain.ProtocolTCP,
 			DestinationPort: 22,
 		},
 		{
-			ServerID:        "server-002",
+			ServerID:        "550e8400-e29b-41d4-a716-446655440002",
 			SourceIP:        event.SourceIP,
 			Protocol:        domain.ProtocolTCP,
 			DestinationPort: 443,
@@ -118,7 +121,8 @@ func TestCreateGrantRejectsMismatchedEventID(t *testing.T) {
 
 	servers := []domain.Server{
 		{
-			ID:     "server-001",
+			Name:   "server-001",
+			ID:     "550e8400-e29b-41d4-a716-446655440001",
 			Status: domain.ServerStatusActive,
 		},
 	}
@@ -143,7 +147,8 @@ func TestCreateGrantStoresResolvedTargets(t *testing.T) {
 
 	servers := []domain.Server{
 		{
-			ID:     "server-001",
+			Name:   "server-001",
+			ID:     "550e8400-e29b-41d4-a716-446655440001",
 			Status: domain.ServerStatusActive,
 			Tags:   []string{"production"},
 		},
@@ -166,8 +171,11 @@ func TestCreateGrantStoresResolvedTargets(t *testing.T) {
 		t.Fatalf("Resources count = %d, want 1", len(grant.Resources))
 	}
 
-	if grant.Resources[0].ServerID != "server-001" {
-		t.Errorf("ServerID = %q, want server-001", grant.Resources[0].ServerID)
+	if grant.Resources[0].ServerID != "550e8400-e29b-41d4-a716-446655440001" {
+		t.Errorf(
+			"ServerID = %q, want 550e8400-e29b-41d4-a716-446655440001",
+			grant.Resources[0].ServerID,
+		)
 	}
 }
 
@@ -187,7 +195,11 @@ func TestCreateGrantRejectsInvalidIdentity(t *testing.T) {
 		domain.EventIdentity{EventID: "000001"},
 		event,
 		[]domain.Server{
-			{ID: "server-001", Status: domain.ServerStatusActive},
+			{
+				Name:   "server-001",
+				ID:     "550e8400-e29b-41d4-a716-446655440001",
+				Status: domain.ServerStatusActive,
+			},
 		},
 		time.Now(),
 	)

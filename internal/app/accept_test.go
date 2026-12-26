@@ -13,6 +13,8 @@ import (
 	"github.com/anderssupertec/GitGate/internal/state"
 )
 
+const testServerUUID = "550e8400-e29b-41d4-a716-446655440001"
+
 func TestAcceptAndStoreGrant(t *testing.T) {
 	store, err := state.OpenJSONStore(filepath.Join(t.TempDir(), "ledger.jsonl"))
 	if err != nil {
@@ -37,7 +39,11 @@ func TestAcceptAndStoreGrant(t *testing.T) {
 	}
 
 	servers := []domain.Server{
-		{ID: "server-001", Status: domain.ServerStatusActive},
+		{
+			Name:   "server-001",
+			ID:     testServerUUID,
+			Status: domain.ServerStatusActive,
+		},
 	}
 
 	firstSeenAt := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
@@ -96,7 +102,11 @@ func TestAcceptAndStoreGrantRejectsDuplicate(t *testing.T) {
 	}
 
 	servers := []domain.Server{
-		{ID: "server-001", Status: domain.ServerStatusActive},
+		{
+			Name:   "server-001",
+			ID:     testServerUUID,
+			Status: domain.ServerStatusActive,
+		},
 	}
 
 	firstSeenAt := time.Now()
@@ -160,7 +170,11 @@ func TestAcceptAndStoreGrantRejectsModifiedEvent(t *testing.T) {
 	}
 
 	servers := []domain.Server{
-		{ID: "server-001", Status: domain.ServerStatusActive},
+		{
+			Name:   "server-001",
+			ID:     testServerUUID,
+			Status: domain.ServerStatusActive,
+		},
 	}
 
 	_, err = AcceptAndStoreGrant(

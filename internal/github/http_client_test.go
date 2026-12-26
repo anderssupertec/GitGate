@@ -103,11 +103,13 @@ func TestNewHTTPClientRejectsInvalidInput(t *testing.T) {
 func TestHTTPClientLoadServers(t *testing.T) {
 	inventory := `servers:
   server-01:
+    id: "550e8400-e29b-41d4-a716-446655440001"
     status: active
     tags:
       - production
       - web
   server-02:
+    id: "550e8400-e29b-41d4-a716-446655440002"
     status: disabled
     tags:
       - database
@@ -156,11 +158,22 @@ func TestHTTPClientLoadServers(t *testing.T) {
 		t.Fatalf("got %d servers, want 2", len(servers))
 	}
 
-	if servers[0].ID != "server-01" || servers[0].Status != "active" {
+	if servers[0].Name != "server-01" ||
+		servers[0].ID != "550e8400-e29b-41d4-a716-446655440001" ||
+		servers[0].Status != "active" {
 		t.Errorf("unexpected first server: %+v", servers[0])
 	}
-	if servers[1].ID != "server-02" || servers[1].Status != "disabled" {
+
+	if servers[1].Name != "server-02" ||
+		servers[1].ID != "550e8400-e29b-41d4-a716-446655440002" ||
+		servers[1].Status != "disabled" {
 		t.Errorf("unexpected second server: %+v", servers[1])
+	}
+
+	if len(servers[0].Tags) != 2 ||
+		servers[0].Tags[0] != "production" ||
+		servers[0].Tags[1] != "web" {
+		t.Errorf("unexpected first server tags: %v", servers[0].Tags)
 	}
 }
 

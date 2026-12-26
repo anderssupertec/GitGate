@@ -42,12 +42,13 @@ const (
 
 // Server represents a registered GitGate server.
 type Server struct {
+	Name   string
 	ID     string
 	Status ServerStatus
 	Tags   []string
 }
 
-// TargetSelector identifies servers selected by an access event.
+// TargetSelector identifies servers selected by inventory name or tags.
 type TargetSelector struct {
 	Servers []string
 	Tags    []string
