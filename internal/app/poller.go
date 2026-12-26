@@ -15,10 +15,11 @@ import (
 )
 
 type Poller struct {
-	Client   github.Client
-	Store    state.StateStore
-	Firewall firewall.Firewall
-	ServerID string
+	Client       github.Client
+	Store        state.StateStore
+	Firewall     firewall.Firewall
+	ServerID     string
+	GlobalMaxTTL time.Duration
 
 	mu sync.Mutex
 }
@@ -45,6 +46,9 @@ func (p *Poller) PollOnce(ctx context.Context, now time.Time) error {
 	}
 	if p.ServerID == "" {
 		return errors.New("local server ID is required")
+	}
+	if p.GlobalMaxTTL <= 0 {
+		return errors.New("global maximum TTL must be greater than zero")
 	}
 
 	snapshot, err := p.Client.BeginSnapshot(ctx)
@@ -126,13 +130,14 @@ func (p *Poller) PollOnce(ctx context.Context, now time.Time) error {
 				EventID:  event.ID,
 			}
 
-			_, err = AcceptAndStoreGrant(
+			_, err = AcceptAndStoreGrantWithMaxTTL(
 				ctx,
 				p.Store,
 				identity,
 				event,
 				[]domain.Server{localServer},
 				now,
+				p.GlobalMaxTTL,
 			)
 			if err != nil {
 				if errors.Is(err, access.ErrDuplicateGrant) {

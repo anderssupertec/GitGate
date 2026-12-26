@@ -20,6 +20,51 @@ func AcceptAndStoreGrant(
 	servers []domain.Server,
 	firstSeenAt time.Time,
 ) (domain.Grant, error) {
+	return acceptAndStoreGrant(
+		ctx,
+		store,
+		identity,
+		event,
+		servers,
+		firstSeenAt,
+		0,
+	)
+}
+
+// AcceptAndStoreGrantWithMaxTTL accepts and persists a grant using the local TTL limit.
+func AcceptAndStoreGrantWithMaxTTL(
+	ctx context.Context,
+	store state.StateStore,
+	identity domain.EventIdentity,
+	event domain.AccessEvent,
+	servers []domain.Server,
+	firstSeenAt time.Time,
+	maxTTL time.Duration,
+) (domain.Grant, error) {
+	if maxTTL <= 0 {
+		return domain.Grant{}, errors.New("global maximum TTL must be greater than zero")
+	}
+
+	return acceptAndStoreGrant(
+		ctx,
+		store,
+		identity,
+		event,
+		servers,
+		firstSeenAt,
+		maxTTL,
+	)
+}
+
+func acceptAndStoreGrant(
+	ctx context.Context,
+	store state.StateStore,
+	identity domain.EventIdentity,
+	event domain.AccessEvent,
+	servers []domain.Server,
+	firstSeenAt time.Time,
+	maxTTL time.Duration,
+) (domain.Grant, error) {
 	if store == nil {
 		return domain.Grant{}, errors.New("state store is required")
 	}
@@ -29,13 +74,27 @@ func AcceptAndStoreGrant(
 		return domain.Grant{}, err
 	}
 
-	grant, err := access.AcceptEvent(
-		existing,
-		identity,
-		event,
-		servers,
-		firstSeenAt,
-	)
+	var grant domain.Grant
+
+	if maxTTL > 0 {
+		grant, err = access.AcceptEventWithMaxTTL(
+			existing,
+			identity,
+			event,
+			servers,
+			firstSeenAt,
+			maxTTL,
+		)
+	} else {
+		grant, err = access.AcceptEvent(
+			existing,
+			identity,
+			event,
+			servers,
+			firstSeenAt,
+		)
+	}
+
 	if err != nil {
 		return domain.Grant{}, err
 	}

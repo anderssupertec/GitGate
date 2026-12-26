@@ -17,6 +17,31 @@ func CreateGrant(
 	servers []domain.Server,
 	firstSeenAt time.Time,
 ) (domain.Grant, error) {
+	return createGrant(identity, event, servers, firstSeenAt, 0)
+}
+
+// CreateGrantWithMaxTTL creates a grant limited by the local maximum TTL.
+func CreateGrantWithMaxTTL(
+	identity domain.EventIdentity,
+	event domain.AccessEvent,
+	servers []domain.Server,
+	firstSeenAt time.Time,
+	maxTTL time.Duration,
+) (domain.Grant, error) {
+	if maxTTL <= 0 {
+		return domain.Grant{}, errors.New("global maximum TTL must be greater than zero")
+	}
+
+	return createGrant(identity, event, servers, firstSeenAt, maxTTL)
+}
+
+func createGrant(
+	identity domain.EventIdentity,
+	event domain.AccessEvent,
+	servers []domain.Server,
+	firstSeenAt time.Time,
+	maxTTL time.Duration,
+) (domain.Grant, error) {
 	if identity.UserFile == "" {
 		return domain.Grant{}, errors.New("user file is required")
 	}
@@ -42,12 +67,18 @@ func CreateGrant(
 		return domain.Grant{}, fmt.Errorf("resolve targets: %w", err)
 	}
 
+	// Fingerprint the original event, not the TTL-limited version.
 	fingerprint, err := events.CalculateFingerprint(event)
 	if err != nil {
 		return domain.Grant{}, fmt.Errorf("calculate event fingerprint: %w", err)
 	}
 
-	expiresAt, err := CalculateExpiry(firstSeenAt, event.Duration)
+	effectiveDuration := event.Duration
+	if maxTTL > 0 && effectiveDuration > maxTTL {
+		effectiveDuration = maxTTL
+	}
+
+	expiresAt, err := CalculateExpiry(firstSeenAt, effectiveDuration)
 	if err != nil {
 		return domain.Grant{}, fmt.Errorf("calculate grant expiry: %w", err)
 	}

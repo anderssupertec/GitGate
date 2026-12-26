@@ -46,10 +46,11 @@ func run() error {
 	}
 
 	log.Printf(
-		"Starting GitGate: repository=%s branch=%s server_id=%s",
+		"Starting GitGate: repository=%s branch=%s server_id=%s global_max_ttl=%s",
 		cfg.ControlRepo,
 		cfg.Branch,
 		cfg.ServerID,
+		cfg.GlobalMaxTTL,
 	)
 
 	httpClient := &http.Client{
@@ -81,10 +82,11 @@ func run() error {
 	}()
 
 	poller := &app.Poller{
-		Client:   githubClient,
-		Store:    store,
-		Firewall: fw,
-		ServerID: cfg.ServerID,
+		Client:       githubClient,
+		Store:        store,
+		Firewall:     fw,
+		ServerID:     cfg.ServerID,
+		GlobalMaxTTL: cfg.GlobalMaxTTL,
 	}
 
 	ctx, stop := signal.NotifyContext(

@@ -98,10 +98,11 @@ func newPollerTest(t *testing.T) (
 	fw := &mockFirewall{}
 
 	poller := &Poller{
-		Client:   client,
-		Store:    openExpiryTestStore(t),
-		Firewall: fw,
-		ServerID: testServerUUID,
+		Client:       client,
+		Store:        openExpiryTestStore(t),
+		Firewall:     fw,
+		ServerID:     testServerUUID,
+		GlobalMaxTTL: 24 * time.Hour,
 	}
 
 	return poller, fw, client
