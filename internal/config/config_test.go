@@ -1,6 +1,7 @@
 package config
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -12,9 +13,17 @@ func validConfig() Config {
 	return Config{
 		ServerID:     "550e8400-e29b-41d4-a716-446655440000",
 		ControlRepo:  "organization/gitgate-control",
+		Branch:       "main",
 		FirewallMode: domain.FirewallModeSecure,
+		PermanentAllowedPorts: []PermanentAllowedPort{
+			{
+				Protocol: domain.ProtocolTCP,
+				Port:     22,
+			},
+		},
 		PollInterval: 30 * time.Second,
-		StatePath:    "C:\\ProgramData\\GitGate\\state.jsonl",
+		GlobalMaxTTL: 24 * time.Hour,
+		StatePath:    `C:\ProgramData\GitGate\state.jsonl`,
 	}
 }
 
@@ -96,6 +105,13 @@ func TestConfigValidateRejectsInvalidFields(t *testing.T) {
 			want: "whitespace",
 		},
 		{
+			name: "empty branch",
+			modify: func(c *Config) {
+				c.Branch = ""
+			},
+			want: "branch",
+		},
+		{
 			name: "unsupported firewall mode",
 			modify: func(c *Config) {
 				c.FirewallMode = "unknown"
@@ -124,6 +140,20 @@ func TestConfigValidateRejectsInvalidFields(t *testing.T) {
 			want: "greater than zero",
 		},
 		{
+			name: "zero global max TTL",
+			modify: func(c *Config) {
+				c.GlobalMaxTTL = 0
+			},
+			want: "greater than zero",
+		},
+		{
+			name: "negative global max TTL",
+			modify: func(c *Config) {
+				c.GlobalMaxTTL = -time.Hour
+			},
+			want: "greater than zero",
+		},
+		{
 			name: "empty state path",
 			modify: func(c *Config) {
 				c.StatePath = ""
@@ -137,6 +167,30 @@ func TestConfigValidateRejectsInvalidFields(t *testing.T) {
 			},
 			want: "state path is required",
 		},
+		{
+			name: "unsupported permanent port protocol",
+			modify: func(c *Config) {
+				c.PermanentAllowedPorts[0].Protocol = "icmp"
+			},
+			want: "protocol",
+		},
+		{
+			name: "zero permanent port",
+			modify: func(c *Config) {
+				c.PermanentAllowedPorts[0].Port = 0
+			},
+			want: "port",
+		},
+		{
+			name: "duplicate permanent port",
+			modify: func(c *Config) {
+				c.PermanentAllowedPorts = append(
+					c.PermanentAllowedPorts,
+					c.PermanentAllowedPorts[0],
+				)
+			},
+			want: "duplicate",
+		},
 	}
 
 	for _, test := range tests {
@@ -149,7 +203,7 @@ func TestConfigValidateRejectsInvalidFields(t *testing.T) {
 				t.Fatal("Validate() error = nil, want error")
 			}
 
-			if !strings.Contains(err.Error(), test.want) {
+			if !strings.Contains(strings.ToLower(err.Error()), strings.ToLower(test.want)) {
 				t.Fatalf(
 					"Validate() error = %q, want it to contain %q",
 					err,
@@ -186,7 +240,11 @@ func TestConfigValidateDoesNotModifyConfig(t *testing.T) {
 		t.Fatalf("Validate() error = %v, want nil", err)
 	}
 
-	if config != original {
-		t.Fatalf("Validate() modified config: got %+v, want %+v", config, original)
+	if !reflect.DeepEqual(config, original) {
+		t.Fatalf(
+			"Validate() modified config: got %+v, want %+v",
+			config,
+			original,
+		)
 	}
 }

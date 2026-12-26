@@ -9,14 +9,23 @@ import (
 	"github.com/anderssupertec/GitGate/internal/domain"
 )
 
+// PermanentAllowedPort describes a permanent inbound firewall permission.
+type PermanentAllowedPort struct {
+	Protocol domain.Protocol
+	Port     uint16
+}
+
 // Config contains the runtime configuration of GitGate.
 type Config struct {
 	ServerID    string
 	ControlRepo string
+	Branch      string
 
-	FirewallMode domain.FirewallMode
+	FirewallMode          domain.FirewallMode
+	PermanentAllowedPorts []PermanentAllowedPort
 
 	PollInterval time.Duration
+	GlobalMaxTTL time.Duration
 	StatePath    string
 }
 
@@ -30,6 +39,14 @@ func (c Config) Validate() error {
 		return err
 	}
 
+	if strings.TrimSpace(c.Branch) == "" {
+		return errors.New("GitHub branch is required")
+	}
+
+	if strings.TrimSpace(c.Branch) != c.Branch {
+		return errors.New("GitHub branch must not contain surrounding whitespace")
+	}
+
 	switch c.FirewallMode {
 	case domain.FirewallModePreserve, domain.FirewallModeSecure:
 	default:
@@ -40,8 +57,36 @@ func (c Config) Validate() error {
 		return errors.New("poll interval must be greater than zero")
 	}
 
+	if c.GlobalMaxTTL <= 0 {
+		return errors.New("global maximum TTL must be greater than zero")
+	}
+
 	if strings.TrimSpace(c.StatePath) == "" {
 		return errors.New("state path is required")
+	}
+
+	seenPorts := make(map[PermanentAllowedPort]struct{}, len(c.PermanentAllowedPorts))
+
+	for _, entry := range c.PermanentAllowedPorts {
+		switch entry.Protocol {
+		case domain.ProtocolTCP, domain.ProtocolUDP:
+		default:
+			return fmt.Errorf("unsupported permanent port protocol %q", entry.Protocol)
+		}
+
+		if entry.Port == 0 {
+			return errors.New("permanent port must be between 1 and 65535")
+		}
+
+		if _, exists := seenPorts[entry]; exists {
+			return fmt.Errorf(
+				"duplicate permanent port %s/%d",
+				entry.Protocol,
+				entry.Port,
+			)
+		}
+
+		seenPorts[entry] = struct{}{}
 	}
 
 	return nil
