@@ -248,7 +248,6 @@ func (s *JSONStore) load() error {
 
 		if err == io.EOF {
 			if len(line) > 0 {
-				// Discard an incomplete final record.
 				if truncateErr := s.file.Truncate(offset); truncateErr != nil {
 					return fmt.Errorf("truncate incomplete ledger record: %w", truncateErr)
 				}
@@ -336,7 +335,9 @@ func isValidGrantStatus(status domain.GrantStatus) bool {
 		domain.GrantStatusPendingFirewall,
 		domain.GrantStatusActive,
 		domain.GrantStatusExpired,
-		domain.GrantStatusFirewallError:
+		domain.GrantStatusFirewallError,
+		domain.GrantStatusRevocationPending,
+		domain.GrantStatusRevoked:
 		return true
 	default:
 		return false

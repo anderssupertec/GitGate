@@ -33,11 +33,13 @@ const (
 type GrantStatus string
 
 const (
-	GrantStatusAccepted        GrantStatus = "accepted"
-	GrantStatusPendingFirewall GrantStatus = "pending_firewall"
-	GrantStatusActive          GrantStatus = "active"
-	GrantStatusExpired         GrantStatus = "expired"
-	GrantStatusFirewallError   GrantStatus = "firewall_error"
+	GrantStatusAccepted          GrantStatus = "accepted"
+	GrantStatusPendingFirewall   GrantStatus = "pending_firewall"
+	GrantStatusActive            GrantStatus = "active"
+	GrantStatusExpired           GrantStatus = "expired"
+	GrantStatusFirewallError     GrantStatus = "firewall_error"
+	GrantStatusRevocationPending GrantStatus = "revocation_pending"
+	GrantStatusRevoked           GrantStatus = "revoked"
 )
 
 // Server represents a registered GitGate server.

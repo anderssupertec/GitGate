@@ -31,7 +31,10 @@ func ActivateGrants(
 	}
 
 	for _, grant := range grants {
-		if grant.Status == domain.GrantStatusExpired {
+		switch grant.Status {
+		case domain.GrantStatusExpired,
+			domain.GrantStatusRevocationPending,
+			domain.GrantStatusRevoked:
 			continue
 		}
 

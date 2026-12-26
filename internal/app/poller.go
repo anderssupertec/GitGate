@@ -83,9 +83,22 @@ func (p *Poller) PollOnce(ctx context.Context, now time.Time) error {
 		return fmt.Errorf("local server %q was not found in inventory", p.ServerID)
 	}
 
+	if localServer.Status == domain.ServerStatusDisabled {
+		if err := RevokeServerGrants(
+			ctx,
+			p.Store,
+			p.Firewall,
+			p.ServerID,
+		); err != nil {
+			return fmt.Errorf("revoke grants for disabled server: %w", err)
+		}
+
+		return nil
+	}
+
 	if localServer.Status != domain.ServerStatusActive {
 		return fmt.Errorf(
-			"local server %q is not active: status %q",
+			"local server %q has unsupported status %q",
 			p.ServerID,
 			localServer.Status,
 		)
