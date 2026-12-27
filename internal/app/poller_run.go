@@ -8,6 +8,7 @@ import (
 )
 
 // Run starts the polling loop.
+//
 // The first synchronization cycle runs immediately.
 // Errors are reported through onError and do not stop subsequent cycles.
 // Context cancellation stops the loop without reporting a polling error.
@@ -15,6 +16,19 @@ func (p *Poller) Run(
 	ctx context.Context,
 	interval time.Duration,
 	onError func(error),
+) error {
+	return p.RunWithSuccess(ctx, interval, onError, nil)
+}
+
+// RunWithSuccess starts the polling loop and invokes onSuccess only after
+// a complete successful polling and firewall reconciliation cycle.
+//
+// An error returned by onSuccess is reported through onError.
+func (p *Poller) RunWithSuccess(
+	ctx context.Context,
+	interval time.Duration,
+	onError func(error),
+	onSuccess func(time.Time) error,
 ) error {
 	if p == nil {
 		return errors.New("poller is required")
@@ -34,12 +48,33 @@ func (p *Poller) Run(
 	}
 
 	runOnce := func() {
+		if ctx.Err() != nil {
+			return
+		}
+
 		if err := p.PollOnce(ctx, time.Now()); err != nil {
 			if ctx.Err() != nil {
 				return
 			}
 
 			onError(fmt.Errorf("polling cycle: %w", err))
+			return
+		}
+
+		if ctx.Err() != nil {
+			return
+		}
+
+		if onSuccess != nil {
+			completedAt := time.Now().UTC()
+
+			if err := onSuccess(completedAt); err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+
+				onError(fmt.Errorf("successful cycle callback: %w", err))
+			}
 		}
 	}
 

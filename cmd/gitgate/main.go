@@ -16,6 +16,7 @@ import (
 	"github.com/anderssupertec/GitGate/internal/domain"
 	"github.com/anderssupertec/GitGate/internal/firewall"
 	"github.com/anderssupertec/GitGate/internal/github"
+	"github.com/anderssupertec/GitGate/internal/health"
 	"github.com/anderssupertec/GitGate/internal/state"
 )
 
@@ -135,11 +136,22 @@ func runService(configPath string) error {
 		cfg.StatePath,
 	)
 
-	if err := poller.Run(
+	if err := poller.RunWithSuccess(
 		ctx,
 		cfg.PollInterval,
 		func(err error) {
 			log.Printf("Polling error: %v", err)
+		},
+		func(completedAt time.Time) error {
+			if err := health.WriteHeartbeat(
+				cfg.StatePath,
+				completedAt,
+				os.Getpid(),
+			); err != nil {
+				return fmt.Errorf("write health heartbeat: %w", err)
+			}
+
+			return nil
 		},
 	); err != nil {
 		return fmt.Errorf("run polling loop: %w", err)
