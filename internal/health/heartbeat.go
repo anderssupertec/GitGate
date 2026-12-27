@@ -4,9 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -55,7 +53,11 @@ func WriteProcessHeartbeat(statePath string, at time.Time, pid int) error {
 
 // WriteProcessHeartbeatAt persists a heartbeat with the current process identity
 // at the explicitly supplied path.
-func WriteProcessHeartbeatAt(heartbeatPath string, at time.Time, pid int) error {
+func WriteProcessHeartbeatAt(
+	heartbeatPath string,
+	at time.Time,
+	pid int,
+) error {
 	identity, err := ProcessIdentity(pid)
 	if err != nil {
 		return fmt.Errorf("get process identity: %w", err)
@@ -92,7 +94,10 @@ func WriteProcessHeartbeatAtWithReaderGroup(
 			ProcessIdentity: identity,
 		},
 		func(file *os.File) error {
-			return setHeartbeatFilePermissionsForReaderGroup(file, readerGID)
+			return setHeartbeatFilePermissionsForReaderGroup(
+				file,
+				readerGID,
+			)
 		},
 		false,
 	)
@@ -107,7 +112,10 @@ func writeHeartbeat(statePath string, heartbeat Heartbeat) error {
 	return writeHeartbeatAt(HeartbeatPath(statePath), heartbeat)
 }
 
-func writeHeartbeatAt(heartbeatPath string, heartbeat Heartbeat) error {
+func writeHeartbeatAt(
+	heartbeatPath string,
+	heartbeat Heartbeat,
+) error {
 	return writeHeartbeatAtWithPermissions(
 		heartbeatPath,
 		heartbeat,
@@ -142,64 +150,12 @@ func writeHeartbeatAtWithPermissions(
 		return fmt.Errorf("encode heartbeat: %w", err)
 	}
 
-	dir := filepath.Dir(heartbeatPath)
-
-	if createDirectory {
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			return fmt.Errorf("create heartbeat directory: %w", err)
-		}
-	} else {
-		info, err := os.Lstat(dir)
-		if err != nil {
-			return fmt.Errorf("inspect prepared heartbeat directory: %w", err)
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return errors.New("prepared heartbeat directory must not be a symbolic link")
-		}
-		if !info.IsDir() {
-			return errors.New("prepared heartbeat path is not a directory")
-		}
-	}
-
-	file, err := os.CreateTemp(dir, ".heartbeat-*")
-	if err != nil {
-		return fmt.Errorf("create temporary heartbeat file: %w", err)
-	}
-
-	tempPath := file.Name()
-	defer func() {
-		_ = os.Remove(tempPath)
-	}()
-
-	if err := setPermissions(file); err != nil {
-		_ = file.Close()
-		return fmt.Errorf("set temporary heartbeat permissions: %w", err)
-	}
-
-	n, err := file.Write(data)
-	if err != nil {
-		_ = file.Close()
-		return fmt.Errorf("write temporary heartbeat: %w", err)
-	}
-	if n != len(data) {
-		_ = file.Close()
-		return fmt.Errorf("write temporary heartbeat: %w", io.ErrShortWrite)
-	}
-
-	if err := file.Sync(); err != nil {
-		_ = file.Close()
-		return fmt.Errorf("sync temporary heartbeat: %w", err)
-	}
-
-	if err := file.Close(); err != nil {
-		return fmt.Errorf("close temporary heartbeat: %w", err)
-	}
-
-	if err := replaceHeartbeatFile(tempPath, heartbeatPath); err != nil {
-		return fmt.Errorf("replace heartbeat file: %w", err)
-	}
-
-	return nil
+	return writeHeartbeatAtPlatform(
+		heartbeatPath,
+		data,
+		setPermissions,
+		createDirectory,
+	)
 }
 
 // ReadHeartbeat loads and validates the last heartbeat.
