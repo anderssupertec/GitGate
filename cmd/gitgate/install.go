@@ -1,20 +1,55 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"log"
+	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
+	"strings"
+	"time"
 
-	"github.com/anderssupertec/GitGate/internal/config"
+	"github.com/anderssupertec/GitGate/internal/credentials"
+	"github.com/anderssupertec/GitGate/internal/domain"
 	"github.com/anderssupertec/GitGate/internal/firewall"
+	"github.com/anderssupertec/GitGate/internal/github"
+	"golang.org/x/term"
 	"gopkg.in/yaml.v3"
 )
+
+type installConfiguration struct {
+	Server struct {
+		ID string `yaml:"id"`
+	} `yaml:"server"`
+
+	GitHub struct {
+		Repository   string `yaml:"repository"`
+		Branch       string `yaml:"branch"`
+		PollInterval string `yaml:"poll_interval"`
+	} `yaml:"github"`
+
+	Access struct {
+		GlobalMaxTTL string `yaml:"global_max_ttl"`
+	} `yaml:"access"`
+
+	Firewall struct {
+		Mode    string `yaml:"mode"`
+		Backend string `yaml:"backend"`
+	} `yaml:"firewall"`
+
+	State struct {
+		Path string `yaml:"path"`
+	} `yaml:"state"`
+}
 
 func runInstall(args []string) error {
 	if runtime.GOOS != "linux" {
@@ -36,9 +71,13 @@ func runInstall(args []string) error {
 		return fmt.Errorf("unexpected install arguments: %v", flags.Args())
 	}
 
-	// Require a complete, valid configuration before changing the firewall.
-	if _, err := config.Load(*configPath); err != nil {
-		return fmt.Errorf("validate configuration before installation: %w", err)
+	if _, err := os.Stat(*configPath); err == nil {
+		return fmt.Errorf(
+			"configuration file %q already exists; refusing to overwrite it",
+			*configPath,
+		)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect configuration path: %w", err)
 	}
 
 	ctx, stop := signal.NotifyContext(
@@ -47,27 +86,325 @@ func runInstall(args []string) error {
 	)
 	defer stop()
 
-	log.Printf("Detecting and preparing Linux firewall")
+	reader := bufio.NewReader(os.Stdin)
+
+	fmt.Println("GitGate initial installation")
+	fmt.Println("-----------------------------")
+	fmt.Println()
+
+	repository, err := readInstallValue(
+		reader,
+		os.Stdout,
+		"GitHub control repository (owner/repository): ",
+		"",
+	)
+	if err != nil {
+		return err
+	}
+
+	if repository == "" {
+		return errors.New("GitHub control repository is required")
+	}
+
+	branch, err := readInstallValue(
+		reader,
+		os.Stdout,
+		"GitHub branch",
+		"main",
+	)
+	if err != nil {
+		return err
+	}
+
+	if branch == "" {
+		branch = "main"
+	}
+
+	hostname, err := os.Hostname()
+	if err != nil {
+		return fmt.Errorf("get server hostname: %w", err)
+	}
+
+	serverName := strings.TrimSpace(hostname)
+	if serverName == "" {
+		return errors.New("server hostname is empty")
+	}
+
+	fmt.Printf("Server name: %s\n", serverName)
+
+	serverID, err := generateInstallUUID()
+	if err != nil {
+		return fmt.Errorf("generate server UUID: %w", err)
+	}
+
+	fmt.Printf("Server ID: %s\n", serverID)
+	fmt.Println()
+
+	token, err := readInstallToken()
+	if err != nil {
+		return err
+	}
+
+	httpClient := &http.Client{
+		Timeout: 30 * time.Second,
+	}
+
+	githubClient, err := github.NewHTTPClientForBranch(
+		repository,
+		branch,
+		token,
+		httpClient,
+	)
+	if err != nil {
+		return fmt.Errorf("initialize GitHub client: %w", err)
+	}
+
+	fmt.Println()
+	fmt.Println("Checking GitHub repository access...")
+
+	if err := githubClient.ValidateRepositoryWriteAccess(ctx); err != nil {
+		return fmt.Errorf(
+			"GitHub repository access validation failed: %w",
+			err,
+		)
+	}
+
+	fmt.Println("GitHub repository write access verified.")
+
+	fmt.Println()
+	fmt.Println("Initializing GitHub control repository...")
+
+	if err := githubClient.BootstrapControlRepository(
+		ctx,
+		serverName,
+		serverID,
+	); err != nil {
+		return fmt.Errorf("initialize GitHub control repository: %w", err)
+	}
+
+	fmt.Println("GitHub control repository initialized.")
+
+	fmt.Println()
+	fmt.Println("Saving GitHub credential...")
+
+	if err := credentials.WriteGitHubToken(token); err != nil {
+		return fmt.Errorf("save GitHub credential: %w", err)
+	}
+
+	// Do not retain the token in the installer after storing it.
+	token = ""
+
+	fmt.Println("GitHub credential saved.")
+
+	fmt.Println()
+	fmt.Println("Detecting and preparing Linux firewall...")
 
 	manager, err := firewall.PrepareDetectedLinuxFirewall(ctx)
 	if err != nil {
 		return fmt.Errorf("prepare Linux firewall: %w", err)
 	}
 
-	if err := updateLinuxFirewallBackend(
+	fmt.Printf("Detected Linux firewall backend: %s\n", manager)
+
+	if err := writeInitialInstallConfig(
 		*configPath,
+		repository,
+		branch,
+		serverID,
 		string(manager),
 	); err != nil {
 		return fmt.Errorf(
-			"firewall %q was prepared, but configuration could not be updated: %w",
+			"firewall %q was prepared, but configuration could not be saved: %w",
 			manager,
 			err,
 		)
 	}
 
-	log.Printf("Detected Linux firewall backend: %s", manager)
-	log.Printf("GitGate firewall infrastructure prepared")
-	log.Printf("Configuration updated: %s", *configPath)
+	fmt.Println()
+	fmt.Println("GitGate installation completed.")
+	fmt.Printf("Configuration: %s\n", *configPath)
+	fmt.Printf("Server name: %s\n", serverName)
+	fmt.Printf("Server ID: %s\n", serverID)
+	fmt.Printf("Control repository: %s\n", repository)
+	fmt.Printf("Branch: %s\n", branch)
+	fmt.Printf("Firewall backend: %s\n", manager)
+	fmt.Println()
+	fmt.Println("You can now start GitGate.")
+
+	return nil
+}
+
+func readInstallValue(
+	reader *bufio.Reader,
+	writer io.Writer,
+	prompt string,
+	defaultValue string,
+) (string, error) {
+	if defaultValue != "" {
+		_, _ = fmt.Fprintf(writer, "%s [%s]: ", prompt, defaultValue)
+	} else {
+		_, _ = fmt.Fprint(writer, prompt)
+	}
+
+	value, err := reader.ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", fmt.Errorf("read installation input: %w", err)
+	}
+
+	value = strings.TrimSpace(value)
+
+	if value == "" {
+		return defaultValue, nil
+	}
+
+	return value, nil
+}
+
+func readInstallToken() (string, error) {
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		return "", errors.New(
+			"GitHub token input requires an interactive terminal",
+		)
+	}
+
+	fmt.Print("GitHub Personal Access Token (input hidden): ")
+
+	tokenBytes, err := term.ReadPassword(int(os.Stdin.Fd()))
+	fmt.Println()
+
+	if err != nil {
+		return "", fmt.Errorf("read GitHub token: %w", err)
+	}
+
+	token := string(bytes.TrimSpace(tokenBytes))
+
+	// Clear the byte buffer returned by ReadPassword.
+	for i := range tokenBytes {
+		tokenBytes[i] = 0
+	}
+
+	if token == "" {
+		return "", errors.New("GitHub Personal Access Token is required")
+	}
+
+	return token, nil
+}
+
+func generateInstallUUID() (string, error) {
+	var value [16]byte
+
+	if _, err := rand.Read(value[:]); err != nil {
+		return "", err
+	}
+
+	value[6] = (value[6] & 0x0f) | 0x40
+	value[8] = (value[8] & 0x3f) | 0x80
+
+	encoded := hex.EncodeToString(value[:])
+
+	return fmt.Sprintf(
+		"%s-%s-%s-%s-%s",
+		encoded[0:8],
+		encoded[8:12],
+		encoded[12:16],
+		encoded[16:20],
+		encoded[20:32],
+	), nil
+}
+
+func writeInitialInstallConfig(
+	path string,
+	repository string,
+	branch string,
+	serverID string,
+	backend string,
+) error {
+	if strings.TrimSpace(path) == "" {
+		return errors.New("configuration path is required")
+	}
+
+	if strings.TrimSpace(repository) == "" {
+		return errors.New("GitHub repository is required")
+	}
+
+	if strings.TrimSpace(branch) == "" {
+		return errors.New("GitHub branch is required")
+	}
+
+	if strings.TrimSpace(serverID) == "" {
+		return errors.New("server ID is required")
+	}
+
+	switch backend {
+	case "nftables", "iptables", "iptables-nft":
+	default:
+		return fmt.Errorf("unsupported Linux firewall backend %q", backend)
+	}
+
+	var config installConfiguration
+
+	config.Server.ID = serverID
+	config.GitHub.Repository = repository
+	config.GitHub.Branch = branch
+	config.GitHub.PollInterval = "30s"
+	config.Access.GlobalMaxTTL = "24h"
+	config.Firewall.Mode = string(domain.FirewallModePreserve)
+	config.Firewall.Backend = backend
+	config.State.Path = "/var/lib/gitgate/state.jsonl"
+
+	data, err := yaml.Marshal(&config)
+	if err != nil {
+		return fmt.Errorf("encode configuration: %w", err)
+	}
+
+	if _, err := os.Stat(path); err == nil {
+		return fmt.Errorf(
+			"configuration file %q already exists; refusing to overwrite it",
+			path,
+		)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect configuration path: %w", err)
+	}
+
+	directory := filepath.Dir(path)
+
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		return fmt.Errorf("create configuration directory: %w", err)
+	}
+
+	tempFile, err := os.CreateTemp(
+		directory,
+		".gitgate-config-*",
+	)
+	if err != nil {
+		return fmt.Errorf("create temporary configuration: %w", err)
+	}
+
+	tempPath := tempFile.Name()
+	defer os.Remove(tempPath)
+
+	if err := tempFile.Chmod(0600); err != nil {
+		_ = tempFile.Close()
+		return fmt.Errorf("set configuration permissions: %w", err)
+	}
+
+	if _, err := tempFile.Write(data); err != nil {
+		_ = tempFile.Close()
+		return fmt.Errorf("write configuration: %w", err)
+	}
+
+	if err := tempFile.Sync(); err != nil {
+		_ = tempFile.Close()
+		return fmt.Errorf("sync configuration: %w", err)
+	}
+
+	if err := tempFile.Close(); err != nil {
+		return fmt.Errorf("close configuration: %w", err)
+	}
+
+	if err := os.Link(tempPath, path); err != nil {
+		return fmt.Errorf("install configuration without overwriting: %w", err)
+	}
 
 	return nil
 }
@@ -80,9 +417,7 @@ func updateLinuxFirewallBackend(
 	backend string,
 ) error {
 	switch backend {
-	case config.LinuxFirewallBackendNFTables,
-		config.LinuxFirewallBackendIPTables,
-		config.LinuxFirewallBackendIPTablesNFT:
+	case "nftables", "iptables", "iptables-nft":
 	default:
 		return fmt.Errorf("unsupported Linux firewall backend %q", backend)
 	}
@@ -105,13 +440,13 @@ func updateLinuxFirewallBackend(
 			return fmt.Errorf("decode trailing YAML content: %w", err)
 		}
 
-		return fmt.Errorf("configuration must contain exactly one YAML document")
+		return errors.New("configuration must contain exactly one YAML document")
 	}
 
 	if document.Kind != yaml.DocumentNode ||
 		len(document.Content) != 1 ||
 		document.Content[0].Kind != yaml.MappingNode {
-		return fmt.Errorf("configuration root must be a YAML mapping")
+		return errors.New("configuration root must be a YAML mapping")
 	}
 
 	root := document.Content[0]
@@ -135,7 +470,7 @@ func updateLinuxFirewallBackend(
 	}
 
 	if firewallNode.Kind != yaml.MappingNode {
-		return fmt.Errorf("configuration field firewall must be a YAML mapping")
+		return errors.New("configuration field firewall must be a YAML mapping")
 	}
 
 	backendNode := mappingValue(firewallNode, "backend")
