@@ -54,6 +54,73 @@ func TestWriteAndReadHeartbeat(t *testing.T) {
 	}
 }
 
+func TestWriteAndReadHeartbeatAtCustomPath(t *testing.T) {
+	heartbeatPath := filepath.Join(
+		t.TempDir(),
+		"health",
+		"heartbeat.json",
+	)
+	expectedTime := time.Date(
+		2026, 12, 27, 12, 30, 45, 123456789, time.FixedZone("test", 3*60*60),
+	)
+
+	if err := WriteHeartbeatAt(heartbeatPath, expectedTime, 1234); err != nil {
+		t.Fatalf("WriteHeartbeatAt() error = %v", err)
+	}
+
+	got, err := ReadHeartbeatAt(heartbeatPath)
+	if err != nil {
+		t.Fatalf("ReadHeartbeatAt() error = %v", err)
+	}
+
+	if !got.Timestamp.Equal(expectedTime) {
+		t.Errorf(
+			"Timestamp = %v, want %v",
+			got.Timestamp,
+			expectedTime,
+		)
+	}
+
+	if got.Timestamp.Location() != time.UTC {
+		t.Errorf("Timestamp location = %v, want UTC", got.Timestamp.Location())
+	}
+
+	if got.PID != 1234 {
+		t.Errorf("PID = %d, want 1234", got.PID)
+	}
+
+	if _, err := os.Stat(heartbeatPath); err != nil {
+		t.Fatalf("Stat(custom heartbeat path) error = %v", err)
+	}
+}
+
+func TestWriteAndReadProcessHeartbeatAt(t *testing.T) {
+	heartbeatPath := filepath.Join(
+		t.TempDir(),
+		"health",
+		"heartbeat.json",
+	)
+	now := time.Now().UTC()
+	pid := os.Getpid()
+
+	if err := WriteProcessHeartbeatAt(heartbeatPath, now, pid); err != nil {
+		t.Fatalf("WriteProcessHeartbeatAt() error = %v", err)
+	}
+
+	got, err := ReadHeartbeatAt(heartbeatPath)
+	if err != nil {
+		t.Fatalf("ReadHeartbeatAt() error = %v", err)
+	}
+
+	if got.PID != pid {
+		t.Errorf("PID = %d, want %d", got.PID, pid)
+	}
+
+	if got.ProcessIdentity == "" {
+		t.Error("ProcessIdentity is empty, want a process identity")
+	}
+}
+
 func TestWriteHeartbeatRejectsInvalidArguments(t *testing.T) {
 	now := time.Now()
 
@@ -96,6 +163,48 @@ func TestWriteHeartbeatRejectsInvalidArguments(t *testing.T) {
 	}
 }
 
+func TestWriteHeartbeatAtRejectsInvalidArguments(t *testing.T) {
+	now := time.Now()
+
+	tests := []struct {
+		name          string
+		heartbeatPath string
+		at            time.Time
+		pid           int
+	}{
+		{
+			name:          "empty heartbeat path",
+			heartbeatPath: "",
+			at:            now,
+			pid:           1234,
+		},
+		{
+			name:          "zero timestamp",
+			heartbeatPath: filepath.Join(t.TempDir(), "heartbeat.json"),
+			at:            time.Time{},
+			pid:           1234,
+		},
+		{
+			name:          "invalid process ID",
+			heartbeatPath: filepath.Join(t.TempDir(), "heartbeat.json"),
+			at:            now,
+			pid:           0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := WriteHeartbeatAt(
+				tt.heartbeatPath,
+				tt.at,
+				tt.pid,
+			); err == nil {
+				t.Fatal("WriteHeartbeatAt() error = nil, want error")
+			}
+		})
+	}
+}
+
 func TestReadHeartbeatRejectsMissingFile(t *testing.T) {
 	statePath := filepath.Join(t.TempDir(), "state.jsonl")
 
@@ -114,5 +223,11 @@ func TestReadHeartbeatRejectsInvalidJSON(t *testing.T) {
 
 	if _, err := ReadHeartbeat(statePath); err == nil {
 		t.Fatal("ReadHeartbeat() error = nil, want error")
+	}
+}
+
+func TestReadHeartbeatAtRejectsInvalidArguments(t *testing.T) {
+	if _, err := ReadHeartbeatAt(""); err == nil {
+		t.Fatal("ReadHeartbeatAt() error = nil, want error")
 	}
 }

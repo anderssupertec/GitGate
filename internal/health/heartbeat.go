@@ -18,6 +18,7 @@ type Heartbeat struct {
 }
 
 // HeartbeatPath returns the heartbeat path associated with a state ledger.
+// It is retained for backward compatibility.
 func HeartbeatPath(statePath string) string {
 	return statePath + ".heartbeat"
 }
@@ -25,29 +26,59 @@ func HeartbeatPath(statePath string) string {
 // WriteHeartbeat persists the completion time of a successful polling cycle.
 // It does not verify process identity and is retained for compatibility.
 func WriteHeartbeat(statePath string, at time.Time, pid int) error {
-	return writeHeartbeat(statePath, Heartbeat{
+	if strings.TrimSpace(statePath) == "" {
+		return errors.New("state path is required")
+	}
+
+	return WriteHeartbeatAt(HeartbeatPath(statePath), at, pid)
+}
+
+// WriteHeartbeatAt persists a heartbeat at the explicitly supplied path.
+// It does not verify process identity.
+func WriteHeartbeatAt(heartbeatPath string, at time.Time, pid int) error {
+	return writeHeartbeatAt(heartbeatPath, Heartbeat{
 		Timestamp: at,
 		PID:       pid,
 	})
 }
 
 // WriteProcessHeartbeat persists a heartbeat with the current process identity.
+// It is retained for backward compatibility.
 func WriteProcessHeartbeat(statePath string, at time.Time, pid int) error {
+	if strings.TrimSpace(statePath) == "" {
+		return errors.New("state path is required")
+	}
+
+	return WriteProcessHeartbeatAt(HeartbeatPath(statePath), at, pid)
+}
+
+// WriteProcessHeartbeatAt persists a heartbeat with the current process identity
+// at the explicitly supplied path.
+func WriteProcessHeartbeatAt(heartbeatPath string, at time.Time, pid int) error {
 	identity, err := ProcessIdentity(pid)
 	if err != nil {
 		return fmt.Errorf("get process identity: %w", err)
 	}
 
-	return writeHeartbeat(statePath, Heartbeat{
+	return writeHeartbeatAt(heartbeatPath, Heartbeat{
 		Timestamp:       at,
 		PID:             pid,
 		ProcessIdentity: identity,
 	})
 }
 
+// writeHeartbeat is retained for compatibility with existing package tests.
 func writeHeartbeat(statePath string, heartbeat Heartbeat) error {
 	if strings.TrimSpace(statePath) == "" {
 		return errors.New("state path is required")
+	}
+
+	return writeHeartbeatAt(HeartbeatPath(statePath), heartbeat)
+}
+
+func writeHeartbeatAt(heartbeatPath string, heartbeat Heartbeat) error {
+	if strings.TrimSpace(heartbeatPath) == "" {
+		return errors.New("heartbeat path is required")
 	}
 	if heartbeat.Timestamp.IsZero() {
 		return errors.New("heartbeat timestamp is required")
@@ -63,14 +94,12 @@ func writeHeartbeat(statePath string, heartbeat Heartbeat) error {
 		return fmt.Errorf("encode heartbeat: %w", err)
 	}
 
-	path := HeartbeatPath(statePath)
-
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(heartbeatPath), 0700); err != nil {
 		return fmt.Errorf("create heartbeat directory: %w", err)
 	}
 
 	file, err := os.OpenFile(
-		path,
+		heartbeatPath,
 		os.O_CREATE|os.O_WRONLY|os.O_TRUNC,
 		0600,
 	)
@@ -101,12 +130,22 @@ func writeHeartbeat(statePath string, heartbeat Heartbeat) error {
 }
 
 // ReadHeartbeat loads and validates the last heartbeat.
+// It is retained for backward compatibility.
 func ReadHeartbeat(statePath string) (Heartbeat, error) {
 	if strings.TrimSpace(statePath) == "" {
 		return Heartbeat{}, errors.New("state path is required")
 	}
 
-	data, err := os.ReadFile(HeartbeatPath(statePath))
+	return ReadHeartbeatAt(HeartbeatPath(statePath))
+}
+
+// ReadHeartbeatAt loads and validates a heartbeat from the explicitly supplied path.
+func ReadHeartbeatAt(heartbeatPath string) (Heartbeat, error) {
+	if strings.TrimSpace(heartbeatPath) == "" {
+		return Heartbeat{}, errors.New("heartbeat path is required")
+	}
+
+	data, err := os.ReadFile(heartbeatPath)
 	if err != nil {
 		return Heartbeat{}, fmt.Errorf("read heartbeat: %w", err)
 	}
