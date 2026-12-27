@@ -1,5 +1,4 @@
-
- //go:build linux
+//go:build linux
 
 package health
 
@@ -8,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-        "golang.org/x/sys/unix"
+	"golang.org/x/sys/unix"
 )
 
 func TestOpenHeartbeatDirectoryPath(t *testing.T) {
