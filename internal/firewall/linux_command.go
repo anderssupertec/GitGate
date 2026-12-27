@@ -10,6 +10,8 @@ import (
 
 // LinuxCommandRunner executes Linux firewall utilities.
 type LinuxCommandRunner interface {
+	LookPath(command string) (string, error)
+
 	Run(
 		ctx context.Context,
 		command string,
@@ -19,6 +21,18 @@ type LinuxCommandRunner interface {
 
 // SystemLinuxCommandRunner executes commands using the operating system.
 type SystemLinuxCommandRunner struct{}
+
+// LookPath searches for an executable in the system PATH.
+func (SystemLinuxCommandRunner) LookPath(
+	command string,
+) (string, error) {
+	command = strings.TrimSpace(command)
+	if command == "" {
+		return "", errors.New("command name is required")
+	}
+
+	return exec.LookPath(command)
+}
 
 // Run executes a command and returns its combined output.
 func (SystemLinuxCommandRunner) Run(

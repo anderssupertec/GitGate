@@ -25,14 +25,14 @@ func (m *mockLinuxCommandRunner) Run(
 	_ context.Context,
 	name string,
 	args ...string,
-) ([]byte, error) {
+) (string, error) {
 	key := name + " " + strings.Join(args, " ")
 
 	if err := m.errors[key]; err != nil {
-		return []byte(m.outputs[key]), err
+		return m.outputs[key], err
 	}
 
-	return []byte(m.outputs[key]), nil
+	return m.outputs[key], nil
 }
 
 func TestDetectLinuxFirewallNativeNFTables(t *testing.T) {

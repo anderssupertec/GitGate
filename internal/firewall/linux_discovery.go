@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"runtime"
 	"strings"
 )
@@ -24,25 +23,6 @@ type LinuxFirewallDetection struct {
 	Ambiguous   bool
 }
 
-type linuxCommandRunner interface {
-	LookPath(name string) (string, error)
-	Run(ctx context.Context, name string, args ...string) ([]byte, error)
-}
-
-type systemLinuxCommandRunner struct{}
-
-func (systemLinuxCommandRunner) LookPath(name string) (string, error) {
-	return exec.LookPath(name)
-}
-
-func (systemLinuxCommandRunner) Run(
-	ctx context.Context,
-	name string,
-	args ...string,
-) ([]byte, error) {
-	return exec.CommandContext(ctx, name, args...).CombinedOutput()
-}
-
 // DetectLinuxFirewall detects the Linux packet-filter implementation.
 // It performs read-only commands and never changes firewall configuration.
 func DetectLinuxFirewall(ctx context.Context) (LinuxFirewallDetection, error) {
@@ -52,12 +32,15 @@ func DetectLinuxFirewall(ctx context.Context) (LinuxFirewallDetection, error) {
 		)
 	}
 
-	return detectLinuxFirewall(ctx, systemLinuxCommandRunner{})
+	return detectLinuxFirewall(
+		ctx,
+		SystemLinuxCommandRunner{},
+	)
 }
 
 func detectLinuxFirewall(
 	ctx context.Context,
-	runner linuxCommandRunner,
+	runner LinuxCommandRunner,
 ) (LinuxFirewallDetection, error) {
 	if ctx == nil {
 		return LinuxFirewallDetection{}, errors.New("context is required")
@@ -65,6 +48,10 @@ func detectLinuxFirewall(
 
 	if runner == nil {
 		return LinuxFirewallDetection{}, errors.New("command runner is required")
+	}
+
+	if err := ctx.Err(); err != nil {
+		return LinuxFirewallDetection{}, err
 	}
 
 	result := LinuxFirewallDetection{}
@@ -86,7 +73,7 @@ func detectLinuxFirewall(
 				formatProbeError("iptables -V", output, err),
 			)
 		} else {
-			manager, err := parseIPTablesBackend(string(output))
+			manager, err := parseIPTablesBackend(output)
 			if err != nil {
 				result.ProbeErrors = append(
 					result.ProbeErrors,
@@ -110,7 +97,7 @@ func detectLinuxFirewall(
 				result.ProbeErrors,
 				formatProbeError("nft list ruleset", output, err),
 			)
-		} else if strings.TrimSpace(string(output)) != "" {
+		} else if strings.TrimSpace(output) != "" {
 			result.Active = append(
 				result.Active,
 				LinuxFirewallNFTables,
@@ -143,12 +130,12 @@ func parseIPTablesBackend(output string) (LinuxFirewallManager, error) {
 
 func formatProbeError(
 	command string,
-	output []byte,
+	output string,
 	err error,
 ) string {
 	message := fmt.Sprintf("%s failed: %v", command, err)
 
-	if details := strings.TrimSpace(string(output)); details != "" {
+	if details := strings.TrimSpace(output); details != "" {
 		message += ": " + details
 	}
 
@@ -156,7 +143,7 @@ func formatProbeError(
 }
 
 func commandAvailable(
-	runner linuxCommandRunner,
+	runner LinuxCommandRunner,
 	name string,
 ) bool {
 	_, err := runner.LookPath(name)
