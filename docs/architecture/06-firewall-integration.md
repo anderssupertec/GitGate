@@ -2,431 +2,645 @@
 
 ## 1. Purpose
 
-GitGate manages temporary inbound network access through native firewall facilities of the supported operating system.
+GitGate manages temporary inbound network access through native firewall facilities.
 
-Supported platforms:
+Current firewall implementations:
 
-- Linux: nftables, iptables legacy, iptables-nft.
+- Linux: native nftables.
+- Linux: iptables legacy.
+- Linux: iptables-nft.
 - Windows: Windows Defender Firewall.
 
-GitGate must manage only firewall objects owned by GitGate.
+GitGate manages temporary permissions associated with accepted access grants.
 
-Linux firewall implementation is based on the actual packet-filtering backend, not on the distribution's firewall management frontend.
+Every managed permission must be restricted to a concrete source IP address, protocol and destination port.
 
-UFW and firewalld are not separate GitGate backends. They are management tools that may configure the underlying packet-filtering infrastructure.
+GitGate must not intentionally modify administrator-owned firewall rules.
+
+This document distinguishes implemented behavior from planned installation and policy-management functionality.
 
 ## 2. Core Requirements
 
-All firewall backends must follow these requirements:
+Firewall backends must follow these requirements:
 
-- Only valid, accepted grants may create temporary access.
-- Every temporary permission must be restricted to a concrete source IP.
+- Only accepted grants may create temporary access.
+- Every temporary permission must specify an exact source IP address.
 - Every permission must specify its protocol and destination port.
 - IPv4 and IPv6 must be handled correctly.
-- Expiration must be enforced locally.
-- Reconciliation must be idempotent.
-- GitGate must never create unrestricted fallback access.
-- Firewall failures must be reported and retried safely.
-- Existing administrator rules must be preserved in Preserve mode.
-- GitGate must never flush or replace the complete firewall configuration.
+- Expiration is managed locally by GitGate.
+- Rule creation must be idempotent.
+- Firewall failures must be reported.
+- No unrestricted fallback permission may be created.
+- Administrator-owned firewall configuration must not be intentionally removed.
 - Successful rule creation must not be treated as proof of effective network access.
 
-## 3. Firewall Installation and Runtime Responsibilities
+The application must preserve the accepted grant's original expiration time across polling and restarts.
 
-Firewall discovery and initial infrastructure preparation belong to installation.
+## 3. Firewall Interface
 
-The installer must:
+Platform-specific firewall implementations satisfy the common `Firewall` interface:
 
-1. Detect the actual packet-filtering backend.
-2. Validate that the backend is supported.
-3. Prepare GitGate-owned firewall infrastructure.
-4. Verify that the infrastructure exists and is usable.
-5. Persist the selected backend and installation metadata.
-6. Configure the GitGate service.
+- `Allow(ctx, resource)`
+- `Deny(ctx, resource)`
 
-The running service must:
+The interface operates on a concrete `domain.Resource`.
 
-- Read the selected backend from the installed configuration.
-- Verify that the expected GitGate infrastructure is present.
-- Manage only GitGate-owned temporary access rules.
-- Reconcile desired and actual GitGate-owned state.
-- Fail closed if the expected infrastructure is missing or incompatible.
+A resource identifies:
 
-The running service must not silently select a different backend or recreate the installation configuration using a different firewall implementation.
+- Server ID.
+- Source IP address.
+- Protocol.
+- Destination port.
 
-Uninstallation must remove only GitGate-owned firewall objects.
+`Allow` creates or ensures the corresponding GitGate-managed permission.
 
-The installer and uninstaller are not yet implemented. The requirements in this document describe the intended architecture and must not be interpreted as currently available functionality.
+`Deny` removes the corresponding GitGate-managed permission.
 
-## 4. Linux Backend Detection
+Both operations must preserve unrelated administrator-owned firewall rules.
 
-GitGate supports three Linux packet-filtering backends:
+## 4. Linux Backend Selection
+
+GitGate supports three Linux backend identifiers:
 
 - `nftables`
 - `iptables`
 - `iptables-nft`
 
-Detection must identify the implementation actually used by the `iptables` command.
+UFW and firewalld are not separate GitGate backends.
 
-### 4.1 iptables
+They are firewall management tools and are not directly integrated with the GitGate runtime.
 
-When `iptables` is available, GitGate must execute:
+### 4.1 Detection
 
-`iptables -V`
+The Linux discovery implementation identifies the actual packet-filtering mechanism.
 
-The output identifies the backend:
+Detection checks `iptables` first.
 
-- `(legacy)` means `iptables`.
-- `(nf_tables)` means `iptables-nft`.
+When `iptables` is available, GitGate executes:
 
-Unknown or unrecognized output must be rejected.
+    iptables -V
 
-GitGate must not infer the backend merely from the presence of executable files.
+The output determines the backend:
 
-### 4.2 Native nftables
+- `(legacy)` identifies iptables legacy.
+- `(nf_tables)` identifies iptables-nft.
 
-When `iptables` is unavailable, GitGate may detect native nftables using the `nft` command.
+If iptables is unavailable, GitGate may identify native nftables using:
 
-It must verify that nftables is available and that the ruleset can be inspected.
+    nft list ruleset
 
 The presence of the `nft` executable alone does not prove that native nftables is the selected backend.
 
-In particular, `iptables-nft` also uses the nftables kernel infrastructure.
+iptables-nft also uses the nftables kernel infrastructure.
 
-### 4.3 Ambiguous or Unsupported Configuration
+Unknown output, ambiguous detection and unsuccessful required probes must be reported as errors.
 
-Detection must fail safely when:
+Detection does not modify firewall configuration.
 
-- The active backend cannot be identified.
-- Required inspection commands fail.
-- The detected implementation is unsupported.
-- The configuration is ambiguous.
-- GitGate cannot establish a safe integration arrangement.
+### 4.2 Runtime Selection
 
-GitGate must not select a backend arbitrarily.
+The application does not automatically select a Linux backend during startup.
 
-## 5. Linux Backend Ownership
+The backend must be explicitly configured:
 
-GitGate must create clearly identifiable objects that belong exclusively to GitGate.
+    firewall:
+      mode: preserve
+      backend: nftables
 
-The exact object names and metadata must be stable and documented.
+The application constructs the configured implementation and validates it.
 
-GitGate must not:
+An empty Linux backend selection is rejected.
 
-- Flush the complete nftables ruleset.
-- Flush iptables tables.
-- Replace administrator-owned chains.
-- Delete unrelated rules.
-- Modify UFW or firewalld configuration as a substitute for backend ownership.
-- Assume that an allow rule overrides an unrelated deny rule.
+The application does not silently switch to another backend.
 
-All operations must be limited to GitGate-owned objects.
+Automatic detection and persistence of the selected backend by an installer are planned functionality.
 
-## 6. Native nftables Integration
+## 5. Linux Command Execution
 
-For native nftables, GitGate must use dedicated tables and chains where appropriate.
+Linux firewall operations use the common `LinuxCommandRunner` interface.
 
-The backend must account for nftables packet-processing semantics.
+It provides:
 
-Important constraints:
+- `LookPath(command)` to locate an executable.
+- `Run(ctx, command, args...)` to execute a command with context cancellation.
 
-- Regular chains belong to a specific table.
-- A regular chain can only be jumped to from a chain in the same table.
-- An independent base chain is not automatically equivalent to integration into an existing filtering path.
-- An `accept` verdict in one base chain does not guarantee acceptance if another relevant base chain later drops the packet.
+The production implementation uses operating-system process execution.
+
+Tests use controlled command-runner implementations.
+
+Commands are executed with explicit arguments rather than shell command strings.
+
+Command failures are propagated to the caller.
+
+## 6. Linux Firewall Infrastructure Preparation
+
+Initial Linux firewall infrastructure is prepared separately from ordinary runtime rule management.
+
+The repository provides:
+
+- `PrepareNFTablesFirewall`
+- `PrepareIPTablesFirewall`
+
+These functions are intended for an installation or administrative preparation workflow.
+
+A Linux installer does not currently exist. Preparation is therefore not automatically performed by the application.
+
+Preparation must not flush the complete firewall ruleset or modify unrelated administrator-owned objects.
+
+### 6.1 Native nftables
+
+The native nftables implementation uses:
+
+- Table: `inet gitgate`
+- Chain: `input`
+- Chain type: `filter`
+- Hook: `input`
+- Priority: `filter`
+- Policy: `accept`
+
+The table and chain contain GitGate ownership markers.
+
+If the table already exists, preparation validates the expected ownership marker and chain configuration.
+
+Unexpected existing configuration is treated as a conflict.
+
+If chain creation fails after a new table has been created, preparation attempts to remove only that newly created table.
+
+The preparation implementation does not flush the ruleset or modify unrelated tables and chains.
+
+### 6.2 iptables legacy
+
+The iptables preparation implementation creates:
+
+- Chain: `GITGATE_IN`
+- INPUT anchor with marker `GitGate:anchor:v1`
+
+The chain and anchor are created only when the expected GitGate infrastructure is absent.
+
+Existing infrastructure is inspected before changes are made.
+
+Unexpected chains, anchors or unmarked rules are treated as conflicts.
+
+If anchor creation fails after a new chain has been created, preparation attempts to remove only that newly created chain.
+
+IPv4 is required.
+
+IPv6 preparation is performed when the corresponding `ip6tables` executable is available.
+
+### 6.3 iptables-nft
+
+iptables-nft uses the same preparation mechanism as iptables legacy.
+
+The selected manager must match the actual `iptables -V` output.
+
+GitGate manages iptables-nft through the iptables command family.
+
+It does not directly manipulate iptables-nft rules through the nft command.
+
+## 7. Linux Runtime Rule Management
+
+Linux runtime backends manage only GitGate-owned temporary permissions.
+
+They require prepared infrastructure.
+
+They validate the infrastructure before performing rule operations.
+
+### 7.1 Native nftables Rules
+
+The native backend manages rules in:
+
+    inet gitgate input
+
+Each managed rule specifies:
+
+- Address family (`ip` or `ip6`).
+- Exact source IP address.
+- Protocol (`tcp` or `udp`).
+- Destination port.
+- Packet counter.
+- Accept verdict.
+- GitGate ownership comment.
+
+The ownership comment uses the prefix:
+
+    GitGate:rule:
+
+Rule identity is derived from the server ID, source IP, protocol and destination port.
+
+`Allow` is idempotent:
+
+- One matching rule: no additional rule is created.
+- No matching rule: the rule is added.
+- Multiple matching rules: an error is returned.
+
+`Deny` removes only rules matching the expected GitGate ownership marker and resource expression.
+
+Rules are removed by their nftables handles.
+
+The backend does not flush the table or chain.
+
+### 7.2 iptables Rules
+
+The iptables backend manages rules in:
+
+    GITGATE_IN
+
+The INPUT chain must contain the expected GitGate anchor:
+
+    GitGate:anchor:v1
+
+Managed rules specify:
+
+- Exact source IP address.
+- Protocol (`tcp` or `udp`).
+- Destination port.
+- GitGate ownership comment.
+
+The ownership comment uses the prefix:
+
+    GitGate:rule:
+
+The backend validates the prepared chain and anchor before modifying rules.
+
+`Allow` is idempotent.
+
+`Deny` removes only the exact expected GitGate rule.
+
+Unrelated rules are preserved.
+
+IPv4 and IPv6 use their respective iptables command families.
+
+### 7.3 Backend Validation
+
+Both Linux runtime backends expose validation.
+
+Validation checks:
+
+- Required command availability.
+- Actual iptables implementation where applicable.
+- Prepared GitGate infrastructure.
+- Expected chain and anchor configuration.
+- Ownership and unexpected configuration conflicts.
+
+The application performs validation during startup.
+
+Missing or incompatible infrastructure causes startup to fail.
+
+The application does not silently select another backend or prepare a different firewall implementation.
+
+## 8. Linux Packet-Processing Semantics
+
+Creating a GitGate-owned allow rule does not guarantee that a packet will be accepted by the complete firewall configuration.
+
+For native nftables:
+
+- An `accept` verdict in one base chain does not prevent another base chain from dropping the packet.
+- Base-chain priority affects processing order.
 - Equal-priority base-chain ordering must not be assumed.
+- Existing administrator rules and other filtering chains remain relevant.
 
-GitGate must inspect relevant hooks, priorities, interfaces and verdict behavior before preparing its integration.
+For iptables and iptables-nft, GitGate uses its dedicated chain and INPUT anchor.
 
-The backend must not assume that creating a separate GitGate table automatically provides effective inbound access.
+The current implementation prepares and validates its own infrastructure. It does not perform a complete analysis of every administrator firewall policy or guarantee that a GitGate accept rule overrides every other filtering decision.
 
-If a safe and verifiable integration arrangement cannot be established, installation must fail without modifying unrelated firewall objects.
+Actual packet-filtering behavior depends on the complete system configuration.
 
-## 7. iptables Integration
+## 9. Windows Firewall Backend
 
-For both iptables legacy and iptables-nft, GitGate must manage its infrastructure through the `iptables` command family.
+The Windows backend uses Windows Defender Firewall through its native COM management interfaces, invoked through PowerShell.
 
-The `iptables-nft` backend must not manage its rules directly through the `nft` command.
+It does not require a custom WFP driver or kernel module.
 
-GitGate must use dedicated chains and clearly identifiable jump rules.
+The backend creates and removes GitGate-managed inbound allow rules.
 
-It must not:
+### 9.1 Rule Properties
 
-- Flush built-in chains.
-- Replace existing administrator chains.
-- Delete unrelated rules.
-- Modify rules outside its ownership.
-- Assume that an ACCEPT verdict in a GitGate chain overrides later filtering decisions.
+A Windows temporary rule specifies:
 
-The backend must verify that its chains are connected to the intended packet-processing path.
+- Exact remote source IP address.
+- Protocol.
+- Local destination port.
+- Inbound direction.
+- Enabled firewall profiles.
+- GitGate ownership metadata.
 
-IPv4 and IPv6 must be handled independently using the appropriate command interfaces.
+The current implementation enables the rule for all three Windows firewall profiles.
 
-If the required integration cannot be established safely, GitGate must refuse to install or activate its firewall integration.
+TCP and UDP are supported.
 
-## 8. Installation Modes
+IPv4 and IPv6 source addresses are validated and represented as exact remote addresses.
 
-The architecture defines two installation modes.
+### 9.2 Rule Identity and Ownership
 
-### 8.1 Preserve Existing Firewall Policy
+Windows rule names use the prefix:
 
-This mode is designed to coexist with administrator firewall configuration.
+    GitGate-
 
-GitGate must:
+The rule name includes a fingerprint derived from:
 
-1. Preserve existing administrator rules.
-2. Create its own integration infrastructure.
-3. Manage only GitGate-owned temporary permissions.
-4. Verify that its integration is present.
-5. Remove only its own temporary permissions during normal operation.
-
-Existing administrator allow and deny rules remain effective.
-
-This mode does not guarantee that all non-GitGate inbound ports are closed.
-
-### 8.2 Secure Firewall Policy
-
-This mode establishes a controlled inbound default-deny policy.
-
-The administrator explicitly selects permanent inbound ports during installation.
-
-The installer must:
-
-1. Inspect the effective firewall configuration.
-2. Identify relevant filtering paths and conflicting inbound allow rules.
-3. Present the proposed changes and permanent allowed ports.
-4. Preserve the original configuration required for restoration.
-5. Disable conflicting inbound allow rules only where safely supported.
-6. Install the GitGate-controlled policy.
-7. Verify effective inbound behavior.
-8. Verify that administrative connectivity is preserved.
-9. Complete installation only after successful verification.
-
-If reliable enforcement is impossible, installation must fail safely.
-
-Secure mode must not be silently downgraded to Preserve mode.
-
-Secure mode is a separate installation feature and is not currently implemented.
-
-## 9. Firewall Ownership and Restoration
-
-GitGate must maintain explicit ownership of every firewall object it creates.
-
-Installation metadata must identify:
-
-- Selected backend.
-- GitGate-owned tables, chains and rules.
-- Installation mode.
-- Relevant object identifiers or fingerprints.
-- Original configuration required for restoration, where applicable.
-- Changes made during installation.
-
-Restoration must be conflict-aware.
-
-Before restoring a previously modified rule, GitGate must verify that the rule still corresponds to the original configuration and has not been independently changed or replaced.
-
-GitGate must never overwrite subsequent administrator changes.
-
-Missing or corrupted backup data must never trigger blind restoration.
-
-## 10. Temporary Access Rules
-
-Every accepted grant resolves to one or more concrete firewall permissions.
-
-A permission is identified by:
-
-- Target server.
-- Source IP address.
-- Address family.
+- Server ID.
+- Source IP.
 - Protocol.
 - Destination port.
 
-The source IP must be an exact IPv4 or IPv6 address.
+The description contains:
 
-The following are prohibited:
+    Managed by GitGate
 
-- Any-source permissions.
-- Unrestricted address ranges.
-- Wildcard source addresses.
-- Wildcard destination ports.
-- Rules broader than the accepted grant.
+It also includes the full resource fingerprint.
+
+Before modifying a rule, the backend checks its name and ownership description.
+
+A rule with the expected name but a different description is treated as an ownership conflict.
+
+Multiple matching rules are rejected rather than modified automatically.
+
+`Deny` removes only the corresponding GitGate-owned rule.
+
+Unrelated Windows Firewall rules are not intentionally modified.
+
+### 9.3 Windows Policy Limitations
+
+The current backend manages individual temporary allow rules.
+
+It does not:
+
+- Establish a global inbound default-deny policy.
+- Disable administrator-owned allow rules.
+- Analyze Group Policy.
+- Guarantee that every temporary allow rule results in effective connectivity.
+- Implement Secure mode installation or restoration.
+
+Existing Windows Firewall policy remains effective.
+
+## 10. Firewall Modes
+
+The configuration model defines two firewall modes:
+
+- `preserve`
+- `secure`
+
+### 10.1 Preserve Mode
+
+Preserve mode is the only mode currently supported by the application runtime.
+
+In this mode:
+
+- GitGate manages its own temporary permissions.
+- Existing administrator-owned firewall objects are preserved.
+- GitGate does not flush or replace the complete firewall configuration.
+- Linux runtime requires pre-prepared GitGate infrastructure.
+- Existing administrator filtering policies remain effective.
+
+Preserve mode does not guarantee that all inbound ports other than GitGate-managed ports are closed.
+
+### 10.2 Secure Mode
+
+Secure mode is a future feature.
+
+Its intended behavior is to establish a controlled inbound default-deny policy while preserving explicitly permitted permanent access.
+
+The configuration model recognizes the `secure` value, but the application runtime rejects it.
+
+The following functionality is not implemented:
+
+- Effective firewall policy analysis.
+- Permanent inbound port enforcement.
+- Administrator connectivity protection.
+- Conflict-aware modification of administrator rules.
+- Secure-mode backups.
+- Secure-mode restoration.
+
+The `firewall.permanent_allowed_ports` configuration field is validated but is not currently applied by the runtime.
+
+Secure mode must not be treated as available merely because its configuration value is recognized.
 
 ## 11. Multiple Grants for the Same Resource
 
-Multiple active grants may refer to the same firewall resource.
+Multiple active grants may refer to an identical firewall resource.
+
+The effective permission must remain while at least one active grant requires it.
 
 For an identical resource, the effective expiration is the maximum expiration among its active grants.
 
-When one grant expires, the corresponding firewall permission must remain if another active grant still requires it.
+When one grant expires, the permission must remain if another active grant still requires it.
 
 The permission is removed only when no active grant requires it.
 
+The application uses the local grant ledger to determine whether another active grant still requires the resource.
+
 ## 12. TTL Enforcement
 
-GitGate manages expiration using its local persistent ledger.
+GitGate manages grant expiration locally.
 
-The firewall backend must not be treated as the authoritative source of grant expiration.
+The firewall backend does not independently determine expiration.
 
 For each accepted grant:
 
-`expires_at = first_seen_at + duration`
+    expires_at = first_seen_at + duration
 
-The expiration timestamp is immutable.
+The expiration timestamp must not be extended by:
 
-Polling GitHub, restarting services or reapplying firewall rules must never extend it.
+- GitHub polling.
+- Application restart.
+- Service restart.
+- Operating-system restart.
+- Firewall rule recreation.
 
 At expiration:
 
 - The grant becomes inactive.
 - Its contribution to desired firewall state is removed.
 - The corresponding temporary permission is removed when no other active grant requires it.
-- New connections must no longer be permitted through that grant.
 
-Existing established connections may be affected by firewall behavior. GitGate does not guarantee their preservation.
+Existing established connections may be affected by operating-system firewall behavior. GitGate does not guarantee their preservation.
 
-## 13. Desired-State Reconciliation
+## 13. Grant Activation and Expiration
 
-GitGate calculates desired firewall state from:
+The application restores firewall permissions for eligible, unexpired grants.
 
-- The local accepted-event ledger.
-- Original expiration timestamps.
-- Current server identity.
-- Successfully resolved access resources.
-- GitGate-owned firewall infrastructure.
+Expired, revoked and revocation-pending grants are not reactivated.
 
-The backend compares desired state with actual GitGate-managed firewall state.
+When a firewall operation fails during activation or expiration, the application records the firewall error status and returns the error.
 
-It must:
+A firewall failure must not be interpreted as successful permission removal.
 
-- Create missing permissions.
-- Remove expired or no-longer-required permissions.
-- Repair missing GitGate-owned objects where safe.
-- Remove duplicate managed objects.
-- Avoid modifying unrelated rules.
-- Verify successful application.
+The application must not assign a new acceptance timestamp or extend the expiration of an existing grant during recovery.
 
-Reconciliation must be idempotent.
+## 14. Disabled Server Revocation
 
-The backend must not blindly replace the entire firewall configuration.
+When the local server is marked `disabled` in the inventory, the poller does not accept new grants for that server.
 
-## 14. Windows Backend
+Existing grants are revoked through the application revocation workflow.
 
-The Windows backend uses Windows Defender Firewall through supported native management interfaces.
+The revocation process uses:
 
-It must not require:
+- `revocation_pending`
+- `revoked`
 
-- A custom WFP driver.
-- A kernel component.
-- A separate firewall service.
-- An inbound management interface.
+If firewall rule removal fails, the grant remains `revocation_pending`.
 
-### 14.1 Temporary Rules
+A subsequent polling cycle retries the revocation.
 
-A temporary inbound allow rule must specify:
+After successful firewall removal, the grant is marked `revoked`.
 
-- Exact remote source IP address.
-- Protocol.
-- Local destination port.
-- Inbound direction.
-- Appropriate enabled profiles.
+Re-enabling a server does not restore grants that have already been revoked.
 
-IPv4 and IPv6 must be handled independently.
-
-GitGate-owned rules must be clearly identifiable.
-
-The service must remove expired temporary rules.
-
-### 14.2 Preserve Mode
-
-In Preserve mode:
-
-- Existing administrator rules remain unchanged.
-- GitGate creates and manages only its own temporary rules.
-- Existing explicit block rules and effective policy continue to apply.
-
-### 14.3 Secure Mode
-
-In Secure mode:
-
-- The installer must inspect effective Windows Defender Firewall policy.
-- The administrator selects permanent allowed ports.
-- Conflicting local inbound allow rules must be disabled where safely supported.
-- The original state must be preserved.
-- GitGate must verify the resulting effective policy.
-
-Group Policy and other externally managed policy sources must be considered.
-
-If they prevent reliable enforcement, Secure mode installation must fail.
-
-GitGate must never disable Windows Defender Firewall as a workaround.
-
-## 15. Firewall Failure Handling
+## 15. Failure Handling
 
 Firewall operations may fail because of:
 
-- Permission errors.
-- Firewall command failures.
-- Configuration conflicts.
-- Unsupported policy.
+- Insufficient privileges.
+- Missing firewall commands.
+- Backend mismatch.
+- Missing or incompatible GitGate infrastructure.
+- Ownership conflicts.
 - Operating-system errors.
-- Temporary resource unavailability.
+- Firewall command failures.
 
 GitGate must:
 
-1. Preserve the accepted-event ledger.
-2. Record the failed operation.
+1. Preserve the accepted-event and grant ledger.
+2. Return and report the failed operation.
 3. Avoid creating broader fallback permissions.
-4. Retry reconciliation with bounded backoff.
-5. Report degraded or unhealthy status as appropriate.
+4. Preserve the original expiration time.
+5. Retry lifecycle operations through subsequent application processing where applicable.
 
 A firewall failure must never cause a grant to be accepted again with a new TTL.
 
-Expired grants must never be restored as active access during recovery.
+A failed revocation must remain pending until removal succeeds.
 
-## 16. Service Privileges
+## 16. Ownership and Restoration
 
-GitGate must run with the minimum practical privileges required to manage its selected firewall backend.
+Every GitGate-managed firewall rule must have an identifiable ownership marker or fingerprint.
 
-It must not require unnecessary administrative access to unrelated system resources.
+Runtime operations must be limited to the exact GitGate-managed resource.
 
-The service must protect its local configuration and ledger using appropriate filesystem permissions.
+The current Linux preparation and runtime implementations validate their expected ownership markers.
 
-## 17. Logging and Diagnostics
+The Windows backend validates the rule name and description before modifying a rule.
 
-Firewall operations must produce structured diagnostic information.
+A complete installation ownership registry and backup/restore system are not implemented.
 
-Logs should include:
+Future installation and uninstallation workflows must:
 
-- Operation type.
+- Record the selected backend.
+- Record GitGate-owned infrastructure.
+- Verify ownership before removing objects.
+- Preserve administrator modifications.
+- Avoid blind restoration.
+- Report objects that cannot be safely removed.
+
+GitGate must never flush the complete firewall ruleset.
+
+## 17. Privileges and Service Management
+
+Firewall management requires sufficient operating-system privileges.
+
+The application should run with the minimum practical privileges required for its selected backend.
+
+A Linux systemd installation workflow is not yet implemented.
+
+The following remain planned:
+
+- Service user and group configuration.
+- systemd service definitions.
+- Persistent state directory ownership.
+- Credential storage and permissions.
+- Automated service installation and removal.
+- Dedicated health service.
+
+## 18. Logging and Diagnostics
+
+Firewall failures and validation errors must be returned to the application.
+
+Diagnostics should identify:
+
 - Selected backend.
-- Installation mode.
-- Affected GitGate-owned object.
-- Target resource.
-- Success or failure.
-- Error details.
-- Reconciliation result.
+- Firewall operation.
+- Affected GitGate-managed resource.
+- Missing executable.
+- Backend mismatch.
+- Missing or invalid infrastructure.
+- Ownership conflict.
+- Command failure.
+- Grant lifecycle operation failure.
 
-Logs must not expose GitHub credentials or other secrets.
+Credentials and secrets must never be logged.
 
-## 18. Compatibility and Verification
+Integration with journald and a dedicated health executable are planned platform features.
 
-GitGate must maintain an explicit tested compatibility matrix.
+## 19. Installation and Uninstallation
 
-Testing must verify actual packet-filtering behavior, including:
+The installer and uninstaller are not implemented.
 
-- IPv4 and IPv6.
+The intended installation workflow must eventually:
+
+1. Detect the actual packet-filtering backend.
+2. Validate the backend.
+3. Prepare GitGate-owned firewall infrastructure.
+4. Verify the prepared infrastructure.
+5. Persist the selected backend.
+6. Configure application services.
+7. Create protected persistent state directories.
+
+The application currently requires an explicitly configured Linux backend and pre-prepared firewall infrastructure.
+
+The intended uninstallation workflow must:
+
+1. Stop GitGate services.
+2. Remove GitGate-owned temporary permissions.
+3. Remove GitGate-owned integration objects only when ownership can be verified.
+4. Preserve unrelated administrator configuration.
+5. Report objects that cannot be safely removed.
+
+Secure-mode restoration and backup handling remain future requirements.
+
+## 20. Testing and Verification
+
+The firewall implementations include unit tests covering:
+
+- Linux backend discovery.
+- Linux command execution.
+- Native nftables preparation.
+- iptables preparation.
+- Linux backend validation.
+- Native nftables runtime operations.
+- iptables runtime operations.
+- Windows Firewall rule creation and removal.
+- IPv4 and IPv6 resource validation.
 - TCP and UDP.
 - Exact source-IP restrictions.
-- Temporary grants.
-- Expiration.
-- Existing administrator rules.
+- Rule identity and ownership markers.
+- Idempotent rule creation.
+- Duplicate rule detection.
+- Preservation of unrelated rules.
+- Missing and conflicting infrastructure.
+- Command failures.
+- Preparation rollback behavior.
+
+Linux unit tests use controlled command-runner implementations.
+
+Windows unit tests use a controlled firewall command runner.
+
+These tests verify application logic and command behavior. They do not replace live integration tests against actual operating-system firewall implementations.
+
+The compatibility matrix must eventually include:
+
+- Native nftables.
+- iptables legacy.
+- iptables-nft.
+- Windows Defender Firewall.
+- IPv4 and IPv6.
+- TCP and UDP.
+- Actual packet filtering.
+- Existing administrator policies.
 - Firewall reloads and restarts.
-- Multiple nftables base chains and rule priorities.
-- iptables legacy behavior.
-- iptables-nft behavior.
+- Multiple nftables base chains and priorities.
 - Installation and uninstallation.
-- Restoration after uninstallation.
+- Backup and restoration.
+- Failure and rollback behavior.
 
-Creating a rule successfully is not sufficient evidence that the intended security policy is effective.
+Successful rule creation alone is not sufficient evidence that the intended network access policy is effective.
 
-Unsupported or unverified configurations must be rejected or clearly reported as unsupported.
+Unsupported or unverified configurations must be rejected or clearly reported.
