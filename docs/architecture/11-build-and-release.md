@@ -21,9 +21,11 @@ Supported Linux firewall backends:
 
 Windows uses Windows Defender Firewall.
 
-The project does not currently include a separate health executable, installer, uninstaller or automated deployment package.
+The project includes Linux firewall installation preparation through the `gitgate install` command.
 
-This document distinguishes the existing build and test process from planned distribution and installation functionality.
+A complete installer, uninstaller, service management and automated deployment packages are not yet implemented.
+
+This document distinguishes the existing build, installation preparation and test processes from planned distribution and deployment functionality.
 
 ## 2. Project Structure
 
@@ -50,6 +52,7 @@ Platform-specific implementations provide:
 - Linux firewall infrastructure preparation.
 - Linux nftables runtime management.
 - Linux iptables runtime management.
+- Linux installation preparation CLI.
 - Windows Defender Firewall integration.
 
 Platform-specific firewall implementations use the common firewall interface.
@@ -86,6 +89,10 @@ The executable name is:
 - Linux: `gitgate`
 - Windows: `gitgate.exe`
 
+The application supports two execution paths.
+
+### 4.1 Normal Application Startup
+
 The application accepts an optional configuration path:
 
     gitgate -config /path/to/gitgate.yaml
@@ -106,6 +113,53 @@ The application:
 8. Processes access events and grant lifecycle operations.
 
 The application currently supports Preserve firewall mode only.
+
+On Linux, the backend must already be configured in the local YAML file and its infrastructure must already exist.
+
+The application does not automatically switch to another backend.
+
+### 4.2 Linux Installation Preparation
+
+The executable provides a Linux-only installation preparation command:
+
+    gitgate install --config /etc/gitgate/gitgate.yaml
+
+The configuration argument is optional:
+
+    gitgate install
+
+When omitted, the command uses:
+
+    gitgate.yaml
+
+The command:
+
+1. Checks that the operating system is Linux.
+2. Parses the command-line arguments.
+3. Loads and validates the existing configuration.
+4. Detects the active Linux packet-filtering backend.
+5. Prepares GitGate-owned firewall infrastructure.
+6. Validates the prepared infrastructure.
+7. Writes the detected backend to `firewall.backend`.
+8. Reports the selected backend and completion status.
+
+Supported backend values:
+
+- `nftables`
+- `iptables`
+- `iptables-nft`
+
+The configuration must already contain all required application settings, including server identity and GitHub repository information.
+
+The command does not generate a server UUID or register the server in GitHub.
+
+The command requires sufficient operating-system privileges to inspect and prepare firewall infrastructure and update the configuration file.
+
+If firewall preparation fails, the command returns an error.
+
+If firewall preparation succeeds but configuration updating fails, the command reports that the firewall was prepared but the configuration could not be updated.
+
+The command does not install the executable, create system users, configure systemd or enable automatic startup.
 
 ## 5. Supported Build Targets
 
@@ -173,6 +227,8 @@ Linux verification must cover:
 - Command execution.
 - Infrastructure preparation.
 - Infrastructure validation.
+- Installation preparation command.
+- Configuration backend persistence.
 - Runtime rule creation.
 - Runtime rule removal.
 - Ownership markers.
@@ -183,6 +239,8 @@ Linux verification must cover:
 - Conflicting or incomplete infrastructure.
 
 The Linux firewall unit tests use controlled command-runner implementations.
+
+The installation preparation tests verify detection, preparation and configuration update behavior without requiring a live Linux firewall.
 
 Live integration tests against actual Linux firewall implementations remain necessary.
 
@@ -227,7 +285,9 @@ The configuration includes:
 
 The Linux firewall backend must match the infrastructure prepared on the machine.
 
-Linux requires an explicit backend selection.
+Linux requires an explicit backend selection when the application starts.
+
+The `gitgate install` command can detect the backend, prepare its infrastructure and write the detected value to `firewall.backend`.
 
 Windows selects its platform firewall implementation independently of the Linux backend setting.
 
@@ -243,6 +303,7 @@ Available preparation functions:
 
 - `PrepareNFTablesFirewall`
 - `PrepareIPTablesFirewall`
+- `PrepareDetectedLinuxFirewall`
 
 Preparation supports the configured packet-filtering mechanisms:
 
@@ -250,17 +311,25 @@ Preparation supports the configured packet-filtering mechanisms:
 - iptables legacy.
 - iptables-nft.
 
+The detected preparation workflow:
+
+1. Detects the active packet-filtering backend.
+2. Validates the detection result.
+3. Prepares the corresponding GitGate-owned infrastructure.
+4. Validates the prepared infrastructure.
+5. Returns the selected backend.
+
+The CLI installation preparation command invokes this workflow and persists the selected backend in the local configuration.
+
 The preparation functions create or validate GitGate-owned firewall infrastructure.
 
 They do not flush the complete firewall ruleset.
 
 They do not intentionally modify unrelated administrator-owned firewall objects.
 
-The Linux installer is not yet implemented.
+The runtime application uses the persisted backend selection and validates the infrastructure during startup.
 
-Consequently, backend detection and infrastructure preparation are not automatically executed as an installation workflow.
-
-The administrator must configure the selected backend and ensure that the corresponding infrastructure has been prepared before starting the application.
+It does not repeat automatic backend detection or silently change the selected backend.
 
 ## 10. Distribution Contents
 
@@ -276,21 +345,56 @@ A future official distribution is expected to include:
 
 Linux and Windows distributions should be published separately.
 
-The current repository does not yet produce complete platform installation packages.
+The current repository provides the GitGate executable and Linux firewall installation preparation command.
+
+It does not yet produce complete platform installation packages.
 
 The following components are not currently included:
 
 - `gitgate-health`.
-- Linux installer.
+- Complete Linux installer.
 - Windows installer.
 - Uninstaller.
 - systemd service definitions.
 - Windows service registration components.
-- Automated firewall installation workflow.
+- Automated GitHub server registration workflow.
+- Complete automated deployment workflow.
 
 ## 11. Installation Requirements
 
-The installer is planned but not implemented.
+### 11.1 Implemented Linux Installation Preparation
+
+The current Linux installation preparation command is:
+
+    gitgate install --config /etc/gitgate/gitgate.yaml
+
+It requires an existing, valid application configuration.
+
+It detects the actual Linux packet-filtering backend, prepares GitGate-owned firewall infrastructure, validates the result and writes the detected backend into `firewall.backend`.
+
+The command supports:
+
+- Native nftables.
+- iptables legacy.
+- iptables-nft.
+
+The command does not:
+
+- Generate a new server UUID.
+- Register the server in the GitHub inventory.
+- Collect or configure GitHub credentials.
+- Install the GitGate executable.
+- Create a system user or group.
+- Create persistent state directories.
+- Install or configure systemd.
+- Enable automatic startup.
+- Configure a health-monitoring service.
+
+The command must not report success if backend detection, firewall preparation, validation or configuration updating fails.
+
+### 11.2 Future Complete Installer
+
+A complete installer remains planned.
 
 The intended installer must eventually:
 
@@ -310,9 +414,9 @@ The intended installer must eventually:
 14. Install and configure the application service.
 15. Verify application startup.
 
-The installer must not report success if required repository access, configuration or firewall preparation fails.
+The existing `gitgate install` command implements the Linux firewall preparation part of this broader workflow.
 
-These requirements describe future functionality and must not be interpreted as implemented behavior.
+The remaining requirements describe future functionality and must not be interpreted as implemented behavior.
 
 ## 12. GitHub Registration
 
@@ -320,7 +424,7 @@ Each organization uses a private GitHub control repository for its GitGate serve
 
 The public GitGate source repository is separate from the operational control repository.
 
-Server registration is not currently performed by an installer.
+Server registration is not currently performed by the installation preparation command.
 
 The intended registration workflow must:
 
@@ -496,6 +600,8 @@ Tests must cover:
 - Native nftables preparation.
 - iptables preparation.
 - Backend validation.
+- Detected installation preparation.
+- Configuration backend update.
 - Runtime rule creation and removal.
 - Ownership markers.
 - IPv4 and IPv6.
@@ -525,7 +631,7 @@ Live integration testing on supported Windows versions remains required.
 
 ### 17.4 Future Installation Testing
 
-When installation tooling is implemented, additional tests must cover:
+When complete installation tooling is implemented, additional tests must cover:
 
 - Manual installation.
 - Non-interactive installation.
@@ -612,6 +718,7 @@ Before a stable release, the project must verify:
 - TTL enforcement.
 - Disabled-server revocation.
 - Effective firewall behavior.
+- Installation preparation workflow.
 - Installation and uninstallation workflows when implemented.
 - Upgrade and migration procedures when implemented.
 - Release artifact integrity.

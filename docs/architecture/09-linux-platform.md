@@ -12,14 +12,23 @@ The Linux firewall layer currently supports three packet-filtering backends:
 
 The implementations use the system firewall command-line utilities through a common command runner.
 
+The following components are implemented:
+
+- Linux firewall backend discovery.
+- GitGate-owned firewall infrastructure preparation.
+- Firewall infrastructure validation.
+- Linux installation preparation command.
+- Persistence of the detected backend in local configuration.
+- Runtime firewall rule management.
+
 The following components are not yet implemented:
 
-- Linux installer.
+- Complete Linux installer and package installation.
 - Linux uninstaller.
 - systemd service installation and management.
 - Separate GitGateHealth executable.
-- Automatic firewall backend detection and preparation during installation.
 - Secure firewall mode.
+- Automatic application upgrades and restoration.
 
 This document distinguishes implemented functionality from planned platform requirements.
 
@@ -52,7 +61,7 @@ Detection order:
 
 The presence of the `nft` executable alone does not establish that native nftables is the selected backend. iptables-nft also uses the nftables kernel infrastructure.
 
-Unknown iptables versions, ambiguous detection results and unsuccessful required probes must be reported as errors.
+Unknown iptables versions, ambiguous detection results and unsuccessful required probes are reported as errors.
 
 The discovery implementation does not modify firewall configuration.
 
@@ -60,7 +69,7 @@ The discovery implementation does not modify firewall configuration.
 
 The running application does not automatically select a Linux backend.
 
-The backend must be explicitly configured:
+The backend is stored in local configuration:
 
     firewall:
       mode: preserve
@@ -80,7 +89,30 @@ On Linux, an empty backend selection is rejected.
 
 The Windows firewall implementation is selected independently of the Linux backend setting.
 
-Automatic detection, persistence of the detected selection and installer integration are planned but not implemented.
+### 2.3 Backend Selection During Installation
+
+The CLI provides a Linux installation preparation command:
+
+    gitgate install --config /etc/gitgate/gitgate.yaml
+
+The command:
+
+1. Requires Linux.
+2. Loads and validates the existing configuration.
+3. Detects the active packet-filtering backend.
+4. Validates the detection result.
+5. Prepares GitGate-owned firewall infrastructure.
+6. Validates the prepared infrastructure.
+7. Writes the detected backend to `firewall.backend`.
+8. Reports the selected backend.
+
+The command does not generate missing server identity, GitHub repository settings or other required configuration values.
+
+A complete valid configuration must exist before firewall preparation begins.
+
+The command does not silently select a fallback backend when detection or preparation fails.
+
+The ordinary application startup path does not repeat automatic backend detection or change the saved selection.
 
 ## 3. Linux Command Execution
 
@@ -103,16 +135,18 @@ Command failures must be propagated to the caller.
 
 GitGate provides explicit preparation functions for the supported Linux backends.
 
-Preparation is separate from ordinary runtime rule management.
-
-The current preparation functions are:
+The preparation functions are:
 
 - `PrepareNFTablesFirewall`
 - `PrepareIPTablesFirewall`
 
-They are intended to be invoked by an installation or administrative preparation workflow.
+The installation preparation workflow is exposed through:
 
-The Linux installer does not yet exist, so these functions are not automatically executed during installation.
+- `PrepareDetectedLinuxFirewall`
+
+The public detection and preparation workflow detects the backend, prepares its GitGate-owned infrastructure and validates the result.
+
+Preparation is separate from ordinary runtime rule management.
 
 Preparation must not flush the complete firewall ruleset or modify unrelated administrator-owned objects.
 
@@ -382,11 +416,10 @@ It persists grant lifecycle records, including the information needed to recover
 
 Persistent state is required to maintain grant lifecycle behavior across application restarts.
 
-The Linux firewall backend selection is currently supplied through local configuration rather than automatically persisted by an installer.
+The Linux firewall backend selection is stored in the local YAML configuration.
 
 The following installation-related state is not yet implemented:
 
-- Installer backend selection metadata.
 - Firewall installation ownership registry.
 - Original firewall configuration backups.
 - Secure-mode restoration metadata.
@@ -410,6 +443,19 @@ Additional Linux-specific monitoring and recovery for significant system clock c
 ## 13. Service Management and Privileges
 
 The Linux application currently provides its runtime entry point and firewall command integration.
+
+The `gitgate install` command prepares GitGate-owned firewall infrastructure and updates the selected backend in the existing local configuration.
+
+It does not:
+
+- Install the GitGate executable.
+- Create a system user or group.
+- Create or configure a systemd service.
+- Enable automatic startup.
+- Configure GitHub credentials.
+- Register the server in the control repository.
+- Create persistent state directories.
+- Install or configure a health-monitoring service.
 
 A systemd service definition and automated service installation are not yet implemented.
 
@@ -447,19 +493,49 @@ Integration with journald and a dedicated health executable are planned platform
 
 ## 15. Installation and Uninstallation
 
-The Linux installer and uninstaller are not implemented.
+### 15.1 Linux Installation Preparation
 
-The intended installation workflow must eventually:
+The repository provides the following installation preparation command:
 
-1. Detect the actual packet-filtering backend.
-2. Validate the selected backend.
-3. Prepare GitGate-owned firewall infrastructure.
-4. Verify the prepared infrastructure.
-5. Persist the selected backend.
-6. Configure application services.
-7. Create protected persistent state directories.
+    gitgate install --config /etc/gitgate/gitgate.yaml
 
-The application currently requires an explicitly configured Linux backend and pre-prepared firewall infrastructure.
+The command requires an existing, valid configuration.
+
+It detects the active Linux packet-filtering backend, prepares the corresponding GitGate-owned firewall infrastructure, validates the result and writes the detected backend into `firewall.backend`.
+
+The command does not generate a server UUID, register the server in GitHub or configure credentials.
+
+It does not install the executable, create system users, configure systemd or enable automatic startup.
+
+The command must be run with sufficient privileges to inspect and prepare the selected firewall backend and update the configuration file.
+
+The ordinary application startup continues to use the saved backend selection.
+
+### 15.2 Future Complete Installer
+
+A complete Linux installer remains planned.
+
+It must eventually:
+
+1. Check operating-system compatibility.
+2. Verify required privileges.
+3. Collect the private GitHub control repository address.
+4. Validate repository access.
+5. Collect and securely validate GitHub credentials.
+6. Generate a UUIDv4 when a new server identity is required.
+7. Preserve an existing server ID during upgrades.
+8. Register the server in the GitHub inventory.
+9. Detect the actual Linux packet-filtering backend.
+10. Prepare GitGate-owned firewall infrastructure.
+11. Verify firewall integration.
+12. Configure the local application.
+13. Create protected persistent state directories.
+14. Install and configure the application service.
+15. Verify application startup.
+
+### 15.3 Uninstallation
+
+The uninstaller is not implemented.
 
 The intended uninstallation workflow must:
 
@@ -494,6 +570,8 @@ The Linux firewall implementation includes unit tests for:
 - Missing or conflicting infrastructure.
 - Command failures.
 - Preparation rollback behavior.
+- Detected backend installation workflow.
+- Configuration backend update.
 
 Unit tests use controlled command-runner implementations.
 
