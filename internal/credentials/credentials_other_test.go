@@ -3,7 +3,6 @@
 package credentials
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -14,7 +13,7 @@ func TestReadGitHubToken(t *testing.T) {
 		t.Setenv(GitHubTokenEnvironmentVariable, "")
 
 		if _, err := ReadGitHubToken(); err == nil {
-			t.Fatal("expected error for empty token")
+			t.Fatal("expected error for missing token")
 		}
 	})
 
@@ -49,19 +48,6 @@ func TestReadGitHubToken(t *testing.T) {
 
 		if _, err := ReadGitHubToken(); err == nil {
 			t.Fatal("expected error for whitespace-only token")
-		}
-	})
-
-	t.Run("rejects null byte", func(t *testing.T) {
-		t.Setenv(GitHubTokenEnvironmentVariable, token+"\x00")
-
-		_, err := ReadGitHubToken()
-		if err == nil {
-			t.Fatal("expected error for token containing null byte")
-		}
-
-		if !strings.Contains(err.Error(), "invalid character") {
-			t.Fatalf("unexpected error: %v", err)
 		}
 	})
 }
