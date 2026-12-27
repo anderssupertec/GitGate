@@ -12,12 +12,6 @@ var ErrUnsupportedIPTablesPreparation = errors.New(
 	"iptables firewall preparation is supported only on Linux",
 )
 
-// PrepareIPTablesFirewall prepares GitGate-owned iptables chains and anchors.
-// It does not flush tables, change policies, or modify unrelated rules.
-//
-// IPv4 preparation is required. IPv6 preparation is performed when
-// ip6tables is installed. If ip6tables is unavailable, IPv6 remains
-// unavailable to the runtime backend.
 func PrepareIPTablesFirewall(
 	ctx context.Context,
 	manager LinuxFirewallManager,
@@ -171,6 +165,23 @@ type iptablesPreparationState struct {
 	chainRules  []string
 }
 
+// normalizeIPTablesLine removes optional double quotes around individual
+// tokens. iptables -S may quote comment values even when the original
+// command supplied them without quotes.
+func normalizeIPTablesLine(line string) string {
+	fields := strings.Fields(line)
+
+	for i, field := range fields {
+		if len(field) >= 2 &&
+			field[0] == '"' &&
+			field[len(field)-1] == '"' {
+			fields[i] = field[1 : len(field)-1]
+		}
+	}
+
+	return strings.Join(fields, " ")
+}
+
 func inspectIPTablesPreparation(
 	output string,
 ) iptablesPreparationState {
@@ -182,7 +193,7 @@ func inspectIPTablesPreparation(
 		linuxIPTablesChain
 
 	for _, rawLine := range strings.Split(output, "\n") {
-		line := strings.Join(strings.Fields(rawLine), " ")
+		line := normalizeIPTablesLine(rawLine)
 		if line == "" {
 			continue
 		}
@@ -209,7 +220,7 @@ func inspectIPTablesPreparation(
 }
 
 func isGitGateIPTablesRule(line string) bool {
-	fields := strings.Fields(line)
+	fields := strings.Fields(normalizeIPTablesLine(line))
 
 	for i := 0; i+1 < len(fields); i++ {
 		if fields[i] == "--comment" &&

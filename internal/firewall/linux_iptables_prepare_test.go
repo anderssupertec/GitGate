@@ -161,6 +161,45 @@ func TestPrepareIPTablesFirewallIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestPrepareIPTablesFirewallAcceptsQuotedAnchor(t *testing.T) {
+	runner := newMockIPTablesPrepareRunner()
+	prepareMockIPTablesPrepareRunner(
+		runner,
+		LinuxFirewallIPTablesNFT,
+	)
+
+	state := "-P INPUT ACCEPT\n" +
+		"-A INPUT -m comment --comment \"" +
+		linuxIPTablesAnchor +
+		"\" -j " +
+		linuxIPTablesChain +
+		"\n" +
+		"-N " + linuxIPTablesChain + "\n"
+
+	runner.outputs[iptablesCallKey("iptables", "-S")] = state
+	runner.outputs[iptablesCallKey("ip6tables", "-S")] = state
+
+	err := prepareIPTablesFirewall(
+		context.Background(),
+		LinuxFirewallIPTablesNFT,
+		runner,
+	)
+	if err != nil {
+		t.Fatalf("prepareIPTablesFirewall() error = %v", err)
+	}
+
+	for _, call := range runner.calls {
+		if len(call.args) > 0 &&
+			(call.args[0] == "-N" || call.args[0] == "-A") {
+			t.Fatalf(
+				"preparation modified an already prepared firewall: %s %v",
+				call.command,
+				call.args,
+			)
+		}
+	}
+}
+
 func TestPrepareIPTablesFirewallRejectsExistingChainWithoutAnchor(t *testing.T) {
 	runner := newMockIPTablesPrepareRunner()
 	prepareMockIPTablesPrepareRunner(
@@ -300,6 +339,41 @@ func TestPrepareIPTablesFirewallAcceptsOwnedChainRules(t *testing.T) {
 	err := prepareIPTablesFirewall(
 		context.Background(),
 		LinuxFirewallIPTables,
+		runner,
+	)
+	if err != nil {
+		t.Fatalf("prepareIPTablesFirewall() error = %v", err)
+	}
+}
+
+func TestPrepareIPTablesFirewallAcceptsQuotedOwnedChainRule(t *testing.T) {
+	runner := newMockIPTablesPrepareRunner()
+	prepareMockIPTablesPrepareRunner(
+		runner,
+		LinuxFirewallIPTablesNFT,
+	)
+
+	rule := "-A " + linuxIPTablesChain +
+		" -s 192.0.2.10 -p tcp -m tcp --dport 443" +
+		" -m comment --comment \"" +
+		linuxIPTablesRulePrefix +
+		strings.Repeat("b", 64) +
+		"\" -j ACCEPT"
+
+	state := "-N " + linuxIPTablesChain + "\n" +
+		"-A INPUT -m comment --comment \"" +
+		linuxIPTablesAnchor +
+		"\" -j " +
+		linuxIPTablesChain +
+		"\n" +
+		rule + "\n"
+
+	runner.outputs[iptablesCallKey("iptables", "-S")] = state
+	runner.outputs[iptablesCallKey("ip6tables", "-S")] = state
+
+	err := prepareIPTablesFirewall(
+		context.Background(),
+		LinuxFirewallIPTablesNFT,
 		runner,
 	)
 	if err != nil {
