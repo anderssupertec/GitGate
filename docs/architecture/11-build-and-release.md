@@ -1,491 +1,593 @@
 # Build and Release
 
-## 1. Project Structure
+## 1. Overview
 
-GitGate uses one Go codebase with a shared application core and platform-specific implementations.
+GitGate is implemented as a Go application with a shared application core and platform-specific firewall implementations.
 
-The shared core includes:
+The repository currently provides one executable:
 
-- GitHub client.
-- Configuration manager.
-- Event processor.
-- Access manager.
-- TTL manager.
-- Persistent state manager.
-- Firewall reconciliation coordinator.
-- Health reporting.
+- `gitgate`
 
-Platform-specific implementations provide:
+Supported operating systems:
 
-- Firewall integration.
-- Service management.
-- Operating-system-specific state handling.
-- Installation and uninstallation.
+- Linux.
+- Windows.
 
-The project must not maintain separate application cores for Linux and Windows.
-
-## 2. Official Build Targets
-
-Initial official architectures:
-
-- Linux amd64.
-- Windows amd64.
-
-Official executables:
-
-| Platform | Executable |
-|---|---|
-| Linux | `gitgate` |
-| Linux | `gitgate-health` |
-| Windows | `gitgate.exe` |
-| Windows | `gitgate-health.exe` |
-
-Additional architectures may be considered later without changing the core architecture.
-
-## 3. Build Requirements
-
-Builds must be reproducible to the extent practical.
-
-The release process must record:
-
-- Git commit.
-- Version.
-- Build platform.
-- Go toolchain version.
-- Build configuration.
-
-Platform-specific code must be selected through Go build constraints where appropriate.
-
-Common functionality must remain in shared packages.
-
-## 4. Distribution Contents
-
-Each official distribution must include:
-
-- GitGate executable.
-- GitGateHealth executable.
-- Installation scripts or installer.
-- Uninstallation scripts.
-- Platform service definitions or registration components.
-- Firewall integration components.
-- Required documentation.
-- Version information.
-
-Linux and Windows distributions must be published separately.
-
-## 5. Installer Requirements
-
-The installer is responsible for initial server configuration, GitHub registration and firewall integration.
-
-It must:
-
-1. Check operating-system compatibility.
-2. Verify required privileges.
-3. Ask the administrator for the exact URL of the private GitHub control repository.
-4. Validate the repository address.
-5. Open the GitHub Fine-grained PAT creation page in a browser, prefilled with the available token settings where supported.
-6. Accept the generated token through a hidden input field.
-7. Validate the token and verify access to the intended repository.
-8. Generate a UUIDv4 if the server does not already have an identity.
-9. Preserve an existing server ID during upgrades and redeployment.
-10. Register the server in the GitHub inventory.
-11. Detect and validate the active firewall backend.
-12. Prepare GitGate-owned firewall infrastructure.
-13. Verify firewall integration.
-14. Offer the supported installation modes.
-15. Configure GitHub repository settings.
-16. Configure the local global maximum TTL.
-17. Create protected persistent state directories.
-18. Install GitGate and GitGateHealth services.
-19. Verify service startup and firewall integration.
-
-The installer must not complete registration if the repository or token is invalid or the required permissions are unavailable.
-
-The running GitGate service uses the configured token for reading repository data. It does not modify repository contents during normal operation.
-
-The installer is not yet implemented. These requirements describe the intended installation workflow.
-
-## 6. Linux Firewall Detection and Preparation
-
-Linux installer must identify the actual packet-filtering backend.
-
-Supported backends:
+Supported Linux firewall backends:
 
 - Native nftables.
 - iptables legacy.
 - iptables-nft.
 
-When `iptables` is available, the installer must execute:
+Windows uses Windows Defender Firewall.
 
-`iptables -V`
+The project does not currently include a separate health executable, installer, uninstaller or automated deployment package.
 
-The output determines the backend:
+This document distinguishes the existing build and test process from planned distribution and installation functionality.
 
-- `(legacy)` identifies iptables legacy.
-- `(nf_tables)` identifies iptables-nft.
+## 2. Project Structure
 
-Unknown output must be rejected.
+The project uses a shared Go codebase.
 
-When `iptables` is unavailable, the installer may detect native nftables through the `nft` command.
+The shared application includes:
 
-The presence of `nft` alone does not prove that native nftables is the active backend.
+- Configuration loading and validation.
+- GitHub repository communication.
+- Repository snapshot handling.
+- Inventory validation.
+- Access event validation.
+- Target resolution.
+- Grant acceptance.
+- TTL enforcement.
+- Persistent state management.
+- Grant activation and expiration.
+- Disabled-server revocation.
+- Firewall reconciliation.
 
-For iptables-nft, GitGate must manage rules through the iptables command family rather than directly through nft.
+Platform-specific implementations provide:
 
-The installer must prepare GitGate-owned firewall infrastructure and verify that it is connected to the intended packet-processing path.
+- Linux firewall discovery.
+- Linux firewall infrastructure preparation.
+- Linux nftables runtime management.
+- Linux iptables runtime management.
+- Windows Defender Firewall integration.
 
-The installer must persist the selected backend and ownership metadata.
+Platform-specific firewall implementations use the common firewall interface.
 
-The running service must use the stored backend selection and verify that the expected infrastructure remains available.
+Separate Linux and Windows application cores are not maintained.
 
-The service must not silently select a different backend during startup.
+## 3. Build Environment
 
-UFW and firewalld are not separate GitGate backends.
+The project uses Go modules.
 
-GitGate must not flush the complete firewall ruleset or modify unrelated administrator-owned objects.
+The Go toolchain version declared by the repository is:
 
-## 7. Firewall Installation Modes
+    go 1.25.0
 
-The architecture defines two installation modes.
+Dependencies are managed through:
 
-### 7.1 Preserve Existing Firewall Policy
+- `go.mod`
+- `go.sum`
 
-The installer must:
+The current external configuration dependency is:
 
-- Preserve existing administrator firewall rules.
-- Configure GitGate-owned firewall infrastructure.
-- Verify that GitGate integration is installed correctly.
-- Avoid modifying unrelated firewall configuration.
+    gopkg.in/yaml.v3
 
-The running service manages only GitGate-owned temporary permissions.
+Builds must use the Go version declared by the module or a compatible newer toolchain.
 
-This mode does not guarantee that other inbound ports are closed.
+## 4. Executable
 
-### 7.2 Secure Firewall Policy
+The current application entry point is:
 
-The installer must:
+    cmd/gitgate/main.go
 
-- Inspect the existing effective firewall policy.
-- Ask the administrator to select permanent inbound ports.
-- Identify conflicting inbound allow rules.
-- Preserve the original configuration needed for restoration.
-- Disable conflicting rules only where safely supported.
-- Install GitGate-controlled inbound policy.
-- Verify effective default-deny behavior.
-- Verify administrative connectivity.
-- Complete installation only after successful verification.
+The executable name is:
 
-If Secure mode cannot be reliably enforced, the installer must fail safely.
+- Linux: `gitgate`
+- Windows: `gitgate.exe`
 
-The installer must not silently downgrade to Preserve mode or report Secure mode as successful when its requirements are not met.
+The application accepts an optional configuration path:
 
-Secure mode is not currently implemented.
+    gitgate -config /path/to/gitgate.yaml
 
-## 8. Firewall Backup and Restoration
+The default configuration path is:
 
-Secure mode requires persistent backup and change-tracking information.
+    gitgate.yaml
 
-The backup must survive service restarts and software upgrades.
+The application:
 
-The installer and uninstaller must distinguish:
+1. Loads and validates local configuration.
+2. Rejects unsupported firewall modes.
+3. Initializes the GitHub client.
+4. Initializes the platform-specific firewall backend.
+5. Validates the configured Linux firewall infrastructure where applicable.
+6. Opens the persistent state store.
+7. Starts the polling loop.
+8. Processes access events and grant lifecycle operations.
 
-- Original administrator configuration.
-- Changes made by GitGate.
-- Subsequent administrator modifications.
+The application currently supports Preserve firewall mode only.
 
-Restoration must be conflict-aware.
+## 5. Supported Build Targets
 
-GitGate must not blindly overwrite later administrator changes.
+The intended initial distribution targets are:
 
-If safe restoration is impossible, the installer or uninstaller must report the problem and preserve the backup for administrative recovery.
+| Operating system | Architecture | Executable |
+|---|---|---|
+| Linux | amd64 | `gitgate` |
+| Windows | amd64 | `gitgate.exe` |
 
-GitGateHealth must never modify or recreate firewall backups.
+Other architectures may be considered later.
 
-## 9. Server Registration and Deployment
+Cross-compilation can be performed using Go environment variables.
 
-Each organization uses one private GitHub control repository for all its GitGate servers.
+Linux amd64:
 
-The public GitGate source repository is separate and is not used for operational server configuration.
+    $env:GOOS = "linux"
+    $env:GOARCH = "amd64"
+    go build -o gitgate-linux-amd64 ./cmd/gitgate
 
-Server registration is performed by the installer during initial setup or by an authorized deployment process.
+Windows amd64:
 
-Ansible is a supported deployment option.
+    $env:GOOS = "windows"
+    $env:GOARCH = "amd64"
+    go build -o gitgate-windows-amd64.exe ./cmd/gitgate
 
-### 9.1 Manual Installation
+The commands above are examples for PowerShell.
 
-During manual installation:
+Build output must be checked for the intended operating system and architecture.
 
-1. The administrator enters the exact private control repository URL.
-2. The installer opens the GitHub token creation page.
-3. The administrator selects the intended repository and verifies the requested permissions.
-4. The administrator generates a Fine-grained PAT.
-5. The administrator enters the token into the installer through hidden input.
-6. The installer validates the token.
-7. The installer registers the server in `inventory.yaml`.
-8. The installer completes local configuration and service installation.
+## 6. Build Verification
 
-The required token permissions are:
+The following checks are used during development.
 
-- Contents: Read and write.
-- Metadata: Read-only.
+Format Go source:
 
-The token must be restricted to the organization's private control repository.
+    gofmt -w .
 
-### 9.2 Ansible Deployment
+Run all tests:
 
-Ansible must support non-interactive installation and registration.
+    go test -count=1 -timeout 30s ./...
 
-The repository URL and GitHub token are supplied through protected Ansible variables.
+Run static analysis:
 
-GitHub credentials must be stored in Ansible Vault.
+    go vet ./...
 
-The deployment process must:
+Build all packages:
 
-- Pass registration parameters securely to the installer.
-- Avoid plaintext secrets in inventory files and logs.
-- Perform the same repository and token validation as manual installation.
-- Register the server automatically.
-- Preserve an existing server ID.
-- Complete installation without interactive input.
+    go build ./...
 
-### 9.3 GitHub Token
+A successful build does not replace unit testing.
 
-GitGate 1.0 uses one Fine-grained PAT for registration and subsequent service operation.
+A successful unit test run does not prove that firewall rules behave correctly on a live operating system.
 
-Required permissions:
+## 7. Platform-Specific Verification
 
-- Contents: Read and write.
-- Metadata: Read-only.
+### 7.1 Linux
 
-The token is stored locally with appropriate operating-system permissions.
+Linux verification must cover:
 
-The token must not appear in logs, command-line arguments or diagnostic output.
+- Native nftables backend.
+- iptables legacy backend.
+- iptables-nft backend.
+- Backend detection.
+- Command execution.
+- Infrastructure preparation.
+- Infrastructure validation.
+- Runtime rule creation.
+- Runtime rule removal.
+- Ownership markers.
+- IPv4 and IPv6.
+- TCP and UDP.
+- Preservation of unrelated firewall configuration.
+- Command failures.
+- Conflicting or incomplete infrastructure.
 
-Although the token technically has write permission, the running GitGate service uses it only for reading repository data and does not perform repository modifications during normal operation.
+The Linux firewall unit tests use controlled command-runner implementations.
 
-### 9.4 Registration Process
+Live integration tests against actual Linux firewall implementations remain necessary.
 
-The deployment or installation process must:
+### 7.2 Windows
 
-- Generate a UUIDv4 if the server has no existing ID.
-- Preserve an existing ID.
-- Register the server in the GitHub inventory.
-- Handle concurrent inventory changes safely.
+Windows verification must cover:
+
+- Windows Defender Firewall initialization.
+- Firewall rule creation.
+- Firewall rule removal.
+- Exact remote source IP.
+- TCP and UDP.
+- IPv4 and IPv6.
+- Rule identity.
+- Ownership validation.
+- Duplicate rule handling.
+- Preservation of unrelated firewall rules.
+- PowerShell execution failures.
+
+Windows firewall unit tests use a controlled command runner.
+
+Live integration tests on supported Windows versions remain necessary.
+
+## 8. Configuration Distribution
+
+The repository provides:
+
+    config.example.yaml
+
+It documents the expected local configuration structure.
+
+The configuration includes:
+
+- `server.id`
+- `github.repository`
+- `github.branch`
+- `github.poll_interval`
+- `access.global_max_ttl`
+- `firewall.mode`
+- `firewall.backend`
+- `state.path`
+
+The Linux firewall backend must match the infrastructure prepared on the machine.
+
+Linux requires an explicit backend selection.
+
+Windows selects its platform firewall implementation independently of the Linux backend setting.
+
+Configuration validation rejects unsupported backend identifiers and invalid required values.
+
+The configuration model recognizes both `preserve` and `secure`, but the application runtime currently supports only `preserve`.
+
+## 9. Linux Firewall Preparation
+
+Linux firewall infrastructure preparation is implemented separately from the runtime application.
+
+Available preparation functions:
+
+- `PrepareNFTablesFirewall`
+- `PrepareIPTablesFirewall`
+
+Preparation supports the configured packet-filtering mechanisms:
+
+- Native nftables.
+- iptables legacy.
+- iptables-nft.
+
+The preparation functions create or validate GitGate-owned firewall infrastructure.
+
+They do not flush the complete firewall ruleset.
+
+They do not intentionally modify unrelated administrator-owned firewall objects.
+
+The Linux installer is not yet implemented.
+
+Consequently, backend detection and infrastructure preparation are not automatically executed as an installation workflow.
+
+The administrator must configure the selected backend and ensure that the corresponding infrastructure has been prepared before starting the application.
+
+## 10. Distribution Contents
+
+A future official distribution is expected to include:
+
+- GitGate executable.
+- Example configuration.
+- Installation instructions.
+- Platform-specific installation components when implemented.
+- Required documentation.
+- Version information.
+- Checksums.
+
+Linux and Windows distributions should be published separately.
+
+The current repository does not yet produce complete platform installation packages.
+
+The following components are not currently included:
+
+- `gitgate-health`.
+- Linux installer.
+- Windows installer.
+- Uninstaller.
+- systemd service definitions.
+- Windows service registration components.
+- Automated firewall installation workflow.
+
+## 11. Installation Requirements
+
+The installer is planned but not implemented.
+
+The intended installer must eventually:
+
+1. Check operating-system compatibility.
+2. Verify required privileges.
+3. Collect the private GitHub control repository address.
+4. Validate repository access.
+5. Collect and securely validate GitHub credentials.
+6. Generate a UUIDv4 when a new server identity is required.
+7. Preserve an existing server ID during upgrades.
+8. Register the server in the GitHub inventory.
+9. Detect the actual Linux packet-filtering backend.
+10. Prepare GitGate-owned firewall infrastructure.
+11. Verify firewall integration.
+12. Configure the local application.
+13. Create protected persistent state directories.
+14. Install and configure the application service.
+15. Verify application startup.
+
+The installer must not report success if required repository access, configuration or firewall preparation fails.
+
+These requirements describe future functionality and must not be interpreted as implemented behavior.
+
+## 12. GitHub Registration
+
+Each organization uses a private GitHub control repository for its GitGate servers.
+
+The public GitGate source repository is separate from the operational control repository.
+
+Server registration is not currently performed by an installer.
+
+The intended registration workflow must:
+
+- Generate a UUIDv4 for a genuinely new server.
+- Preserve an existing server ID during redeployment.
+- Add the server to the organization's inventory.
+- Detect duplicate server IDs.
+- Handle concurrent inventory updates safely.
 - Verify successful registration.
 
-Registration must be idempotent.
+The registration process must not overwrite or remove entries created by other concurrent deployments.
 
-Redeployment must not create a new identity for an existing server.
+### 12.1 GitHub Credentials
 
-### 9.5 Concurrent Registration
+The running application uses the configured GitHub credential to read repository data.
 
-Multiple servers may be registered simultaneously in the same private control repository.
+The credential must be stored locally with appropriate operating-system permissions.
 
-GitHub inventory updates must use the current file SHA to prevent overwriting concurrent changes.
+Credentials must not appear in:
 
-If an update fails because the file has changed:
+- Application logs.
+- Diagnostic output.
+- Command-line arguments.
+- Public source repositories.
+- Unprotected deployment variables.
 
-1. Re-read the latest `inventory.yaml`.
-2. Check whether the server ID is already registered.
-3. Check for an existing matching registration.
-4. Add the new server entry to the latest inventory.
-5. Retry the update.
+The current repository does not include an interactive credential installation workflow.
 
-Retries must be bounded.
+### 12.2 Ansible Deployment
 
-A successful registration must never overwrite or remove registrations created by other concurrent installation processes.
+Ansible-based installation is a planned deployment option.
 
-### 9.6 Server Identity and Lifecycle
+A future non-interactive installation workflow should support protected variables and Ansible Vault.
 
-The server ID must remain stable across:
+The deployment process must preserve server identity and apply the same validation requirements as manual installation.
 
-- Service restarts.
-- Software upgrades.
-- Redeployment.
-- Operating-system reinstallation when an existing ID can be restored from backup.
+Ansible installation and registration are not currently implemented.
 
-A genuinely new server receives a new UUIDv4.
+## 13. Upgrade Requirements
 
-Duplicate server IDs must be detected. Registration must stop if an ID already belongs to another server and the conflict cannot be safely resolved.
-
-The inventory supports two server statuses:
-
-- `active`
-- `disabled`
-
-A disabled server does not accept new grants.
-
-Previously accepted grants remain governed by their original expiration timestamps.
-
-Uninstallation must not automatically delete the server entry from `inventory.yaml`.
-
-When a server is decommissioned, the administrator should normally mark its inventory entry as `disabled`.
-
-The server entry and ID remain available for historical consistency and possible future reactivation.
-
-## 10. Upgrade Requirements
-
-Software upgrades must preserve:
+A future upgrade process must preserve:
 
 - Server ID.
-- Local accepted-event ledger.
-- First acceptance timestamps.
-- Grant expiration timestamps.
-- Resolved access resources.
 - GitHub repository settings.
-- GitHub token.
+- GitHub branch.
+- GitHub credential.
 - Global maximum TTL.
-- Selected firewall backend.
+- Selected Linux firewall backend.
+- Persistent grant state.
+- Accepted-event history.
+- Original grant expiration timestamps.
 - GitGate firewall ownership metadata.
-- Installation mode.
-- Firewall migration backup.
 
 An upgrade must never:
 
-- Reset the event history.
 - Reaccept previously accepted grants.
-- Extend TTL.
-- Restore expired access.
+- Extend existing grant TTL.
+- Restore expired or revoked grants.
 - Replace administrator firewall configuration.
-- Silently change the selected firewall backend.
-- Silently change installation mode.
+- Silently select another firewall backend.
+- Silently switch firewall modes.
 
-Upgrades must be backward-compatible with supported persistent state formats or provide an explicit, validated migration procedure.
+Persistent state format changes must have an explicit migration procedure.
 
-If a state migration fails, the original state must remain recoverable.
+If migration fails, the original state must remain recoverable.
 
-## 11. Health and Recovery
+Automated upgrade and migration tooling are not currently implemented.
 
-GitGateHealth is distributed and installed as a separate service.
+## 14. Uninstallation
 
-It monitors actual GitGate functionality and may restart the main service or restore verified application binaries.
+The uninstaller is planned but not implemented.
 
-It must not modify:
+The intended uninstallation workflow must:
 
-- Event history.
-- Persistent access state.
-- Grant expiration.
-- Firewall configuration.
-- Firewall backups.
-- Selected firewall backend.
-- Installation mode.
+1. Stop GitGate services.
+2. Remove GitGate-owned temporary firewall permissions.
+3. Remove GitGate-owned infrastructure only when ownership can be verified.
+4. Preserve unrelated administrator firewall configuration.
+5. Preserve or export persistent state when requested.
+6. Report objects that cannot be safely removed.
 
-Recovery must not create access or extend TTL.
+Uninstallation must never flush the complete firewall ruleset.
 
-## 12. Testing Strategy
+Uninstallation must not automatically delete the server registration from the GitHub inventory.
 
-Testing must cover four areas.
+A decommissioned server should normally be marked `disabled` by an administrator.
 
-### 12.1 Common Core
+## 15. Health Monitoring and Recovery
 
-Tests include:
+A separate GitGateHealth executable and service are planned.
 
+They are not currently implemented.
+
+The intended health component may monitor application availability and perform controlled software recovery.
+
+It must not:
+
+- Modify accepted-event history.
+- Change grant expiration timestamps.
+- Create new access grants.
+- Extend access TTL.
+- Modify firewall rules independently.
+- Modify firewall backups.
+- Change the configured firewall backend.
+- Change installation mode.
+
+Recovery must never recreate access that has expired or been revoked.
+
+## 16. Firewall Modes
+
+The architecture defines two firewall modes.
+
+### 16.1 Preserve
+
+Preserve mode is the only mode currently supported by the application runtime.
+
+It preserves administrator-owned firewall configuration and manages GitGate-owned temporary permissions.
+
+Existing administrator firewall policies remain effective.
+
+Preserve mode does not guarantee that unrelated inbound ports are closed.
+
+### 16.2 Secure
+
+Secure mode is planned functionality.
+
+Its intended behavior is to establish a controlled inbound default-deny policy while preserving explicitly permitted permanent access.
+
+A complete implementation requires:
+
+- Effective firewall policy analysis.
+- Permanent allowed port enforcement.
+- Administrator connectivity protection.
+- Conflict-aware configuration changes.
+- Backups.
+- Safe restoration.
+- Verification of the effective packet-filtering behavior.
+
+The application runtime currently rejects Secure mode.
+
+The configuration model's acceptance of the `secure` value does not mean that Secure mode is available.
+
+## 17. Testing Strategy
+
+Testing is divided into common application behavior and platform-specific behavior.
+
+### 17.1 Common Application
+
+Tests must cover:
+
+- Configuration loading and validation.
 - GitHub communication.
 - Repository snapshot consistency.
-- Configuration validation.
+- Inventory validation.
 - Event sequence validation.
 - Event fingerprinting.
 - Target resolution.
 - Grant acceptance.
-- TTL calculation.
+- Global maximum TTL.
 - Persistent ledger behavior.
 - Restart recovery.
-- Clock changes.
-- GitHub communication errors.
+- Grant expiration.
+- Disabled-server revocation.
+- Firewall failure handling.
+- Duplicate grant handling.
 
-### 12.2 Linux Platform
+### 17.2 Linux Platform
 
-Tests include:
+Tests must cover:
 
-- Native nftables detection and integration.
-- iptables legacy detection and integration.
-- iptables-nft detection and integration.
-- Firewall infrastructure ownership.
+- Backend discovery.
+- Linux command execution.
+- Native nftables preparation.
+- iptables preparation.
+- Backend validation.
+- Runtime rule creation and removal.
+- Ownership markers.
 - IPv4 and IPv6.
-- systemd integration.
-- Firewall reloads.
-- Installation and uninstallation.
-- Secure-mode migration and restoration when implemented.
-- Administrative connectivity protection.
-- Interactive installation.
-- Non-interactive Ansible installation.
-- GitHub server registration.
+- TCP and UDP.
+- Preservation of unrelated rules.
+- Missing or conflicting infrastructure.
+- Command failures.
+- Preparation rollback.
 
-### 12.3 Windows Platform
+Live integration testing against actual Linux firewall implementations remains required.
 
-Tests include:
+### 17.3 Windows Platform
 
-- Windows Defender Firewall.
-- Windows Service Control Manager.
+Tests must cover:
+
+- Windows Defender Firewall integration.
+- Rule creation and removal.
+- Exact remote source IP.
+- TCP and UDP.
 - IPv4 and IPv6.
-- Firewall profiles.
-- Group Policy interactions.
-- Secure-mode migration and restoration when implemented.
-- Administrative connectivity protection.
-- Interactive installation.
-- Non-interactive Ansible installation.
-- GitHub server registration.
+- Rule identity.
+- Ownership validation.
+- Duplicate rule handling.
+- PowerShell execution failures.
 
-### 12.4 Health and Recovery
+Live integration testing on supported Windows versions remains required.
 
-Tests include:
+### 17.4 Future Installation Testing
 
-- Main service termination.
-- Service restart.
-- Repeated failure.
-- Recovery backoff.
-- Verified binary restoration.
-- Ledger corruption.
-- Missing firewall backup.
-- Firewall backend failure.
-- Time synchronization anomalies.
+When installation tooling is implemented, additional tests must cover:
 
-## 13. Effective Firewall Testing
+- Manual installation.
+- Non-interactive installation.
+- GitHub credential validation.
+- Server registration.
+- Concurrent registration.
+- Server identity preservation.
+- Service installation.
+- Firewall preparation.
+- Upgrade and rollback.
+- Uninstallation.
+- Persistent state preservation.
 
-Successful rule creation is not sufficient evidence of correct operation.
+## 18. Effective Firewall Testing
 
-Tests must verify actual packet-filtering behavior.
+Successful rule creation is not sufficient evidence of correct network behavior.
+
+Live integration tests must verify actual packet filtering.
 
 Required scenarios include:
 
-- Valid source IP can connect through an active grant.
-- Unlisted source IP cannot use that grant.
-- Wrong protocol is rejected.
-- Wrong destination port is rejected.
+- A valid source IP can connect through an active grant.
+- An unlisted source IP cannot use that grant.
+- A different protocol does not match the permission.
+- A different destination port does not match the permission.
 - Expired grants no longer permit new connections.
 - Multiple grants preserve access until the last applicable grant expires.
-- Permanent allowed ports work in Secure mode.
-- Other inbound ports are denied in Secure mode.
-- Preserve mode does not modify existing administrator rules.
 - Existing administrator deny rules remain effective.
-- Firewall reloads do not silently remove intended GitGate policy.
-- Restoration does not overwrite subsequent administrator changes.
+- Preserve mode does not modify unrelated administrator rules.
+- Firewall reloads do not silently remove required GitGate infrastructure.
 
-Testing must include IPv4 and IPv6 independently.
+IPv4 and IPv6 must be tested independently.
 
-## 14. Release Process
+Secure-mode scenarios must be added only when Secure mode is implemented.
 
-Official releases are published through GitHub Releases.
+## 19. Release Process
 
-Each release must include:
+Official release publication is a planned project capability.
 
-- Linux amd64 distribution.
-- Windows amd64 distribution.
+The release process should eventually publish artifacts through GitHub Releases.
+
+Each official release should include:
+
+- Linux amd64 executable or distribution.
+- Windows amd64 executable or distribution.
 - SHA-256 checksums.
 - Release notes.
 - Version information.
 - Compatibility information.
-- Relevant documentation updates.
+- Relevant documentation.
 
 Release artifacts must be verified before publication.
 
-## 15. Versioning
+Automated release packaging and publication are not currently documented as an implemented CI workflow.
+
+## 20. Versioning
 
 GitGate follows Semantic Versioning.
 
 Format:
 
-`MAJOR.MINOR.PATCH`
+    MAJOR.MINOR.PATCH
 
 Version changes:
 
@@ -495,36 +597,44 @@ Version changes:
 
 Persistent-state format changes must be documented.
 
-## 16. Release Quality Requirements
+Release notes must describe relevant configuration and migration changes.
 
-A release must not be published as stable unless:
+## 21. Release Quality Requirements
 
-- Common core tests pass.
-- Supported Linux backend tests pass.
-- Supported Windows backend tests pass.
-- Health and recovery tests pass.
-- Effective firewall behavior is verified.
-- Installation modes are tested where implemented.
-- Manual installation and registration are tested.
-- Ansible installation and registration are tested.
-- Concurrent server registration is tested.
-- Upgrade and restoration procedures are tested.
-- Release artifacts and checksums are verified.
+Before a stable release, the project must verify:
 
-Unsupported configurations must be clearly documented.
+- Common application tests.
+- Linux firewall backend tests.
+- Windows firewall backend tests.
+- Cross-platform builds.
+- Configuration compatibility.
+- Persistent state recovery.
+- TTL enforcement.
+- Disabled-server revocation.
+- Effective firewall behavior.
+- Installation and uninstallation workflows when implemented.
+- Upgrade and migration procedures when implemented.
+- Release artifact integrity.
 
-## 17. Release Philosophy
+A successful compilation alone is not sufficient for a stable release.
 
-GitGate prioritizes predictable behavior over feature count.
+Unsupported configurations and incomplete platform functionality must be clearly documented.
 
-A release must preserve the project's core principles:
+## 22. Release Philosophy
 
-- Simple deployment.
-- Small attack surface.
-- Trusted-user access model.
-- GitHub as the single control plane.
-- Automatic firewall integration.
+GitGate prioritizes predictable behavior and a small operational footprint.
+
+The project must preserve these principles:
+
+- One shared application core.
+- Simple local configuration.
+- GitHub as the control plane.
+- Exact source-IP restrictions.
 - Reliable TTL enforcement.
-- Safe configuration restoration.
-- Recoverable persistent state.
-- Consistent Linux and Windows operation.
+- Persistent grant state.
+- Safe firewall ownership.
+- No blind modification of administrator configuration.
+- Recoverable application state.
+- Consistent Linux and Windows behavior.
+
+Features must not be advertised as supported until their implementation and verification are complete.
