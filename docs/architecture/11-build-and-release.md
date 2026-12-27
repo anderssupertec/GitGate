@@ -89,34 +89,79 @@ It must:
 8. Generate a UUIDv4 if the server does not already have an identity.
 9. Preserve an existing server ID during upgrades and redeployment.
 10. Register the server in the GitHub inventory.
-11. Detect the active firewall manager.
-12. Offer both installation modes.
-13. Configure GitHub repository settings.
-14. Configure the local global maximum TTL.
-15. Create protected persistent state directories.
-16. Install GitGate and GitGateHealth services.
-17. Verify service startup and firewall integration.
+11. Detect and validate the active firewall backend.
+12. Prepare GitGate-owned firewall infrastructure.
+13. Verify firewall integration.
+14. Offer the supported installation modes.
+15. Configure GitHub repository settings.
+16. Configure the local global maximum TTL.
+17. Create protected persistent state directories.
+18. Install GitGate and GitGateHealth services.
+19. Verify service startup and firewall integration.
 
 The installer must not complete registration if the repository or token is invalid or the required permissions are unavailable.
 
 The running GitGate service uses the configured token for reading repository data. It does not modify repository contents during normal operation.
 
-## 6. Firewall Installation Modes
+The installer is not yet implemented. These requirements describe the intended installation workflow.
 
-Every platform installer must offer:
+## 6. Linux Firewall Detection and Preparation
 
-### 6.1 Preserve Existing Firewall Policy
+Linux installer must identify the actual packet-filtering backend.
+
+Supported backends:
+
+- Native nftables.
+- iptables legacy.
+- iptables-nft.
+
+When `iptables` is available, the installer must execute:
+
+`iptables -V`
+
+The output determines the backend:
+
+- `(legacy)` identifies iptables legacy.
+- `(nf_tables)` identifies iptables-nft.
+
+Unknown output must be rejected.
+
+When `iptables` is unavailable, the installer may detect native nftables through the `nft` command.
+
+The presence of `nft` alone does not prove that native nftables is the active backend.
+
+For iptables-nft, GitGate must manage rules through the iptables command family rather than directly through nft.
+
+The installer must prepare GitGate-owned firewall infrastructure and verify that it is connected to the intended packet-processing path.
+
+The installer must persist the selected backend and ownership metadata.
+
+The running service must use the stored backend selection and verify that the expected infrastructure remains available.
+
+The service must not silently select a different backend during startup.
+
+UFW and firewalld are not separate GitGate backends.
+
+GitGate must not flush the complete firewall ruleset or modify unrelated administrator-owned objects.
+
+## 7. Firewall Installation Modes
+
+The architecture defines two installation modes.
+
+### 7.1 Preserve Existing Firewall Policy
 
 The installer must:
 
 - Preserve existing administrator firewall rules.
-- Configure GitGate-owned temporary access rules.
-- Verify that GitGate rules are installed correctly.
+- Configure GitGate-owned firewall infrastructure.
+- Verify that GitGate integration is installed correctly.
 - Avoid modifying unrelated firewall configuration.
+
+The running service manages only GitGate-owned temporary permissions.
 
 This mode does not guarantee that other inbound ports are closed.
 
-### 6.2 Secure Firewall Policy
+### 7.2 Secure Firewall Policy
 
 The installer must:
 
@@ -124,7 +169,7 @@ The installer must:
 - Ask the administrator to select permanent inbound ports.
 - Identify conflicting inbound allow rules.
 - Preserve the original configuration needed for restoration.
-- Disable conflicting rules where safely supported.
+- Disable conflicting rules only where safely supported.
 - Install GitGate-controlled inbound policy.
 - Verify effective default-deny behavior.
 - Verify administrative connectivity.
@@ -132,11 +177,11 @@ The installer must:
 
 If Secure mode cannot be reliably enforced, the installer must fail safely.
 
-Examples include unsupported Linux firewall configurations and Windows Group Policy conflicts.
-
 The installer must not silently downgrade to Preserve mode or report Secure mode as successful when its requirements are not met.
 
-## 7. Firewall Backup and Restoration
+Secure mode is not currently implemented.
+
+## 8. Firewall Backup and Restoration
 
 Secure mode requires persistent backup and change-tracking information.
 
@@ -156,7 +201,7 @@ If safe restoration is impossible, the installer or uninstaller must report the 
 
 GitGateHealth must never modify or recreate firewall backups.
 
-## 8. Server Registration and Deployment
+## 9. Server Registration and Deployment
 
 Each organization uses one private GitHub control repository for all its GitGate servers.
 
@@ -166,7 +211,7 @@ Server registration is performed by the installer during initial setup or by an 
 
 Ansible is a supported deployment option.
 
-### 8.1 Manual Installation
+### 9.1 Manual Installation
 
 During manual installation:
 
@@ -186,7 +231,7 @@ The required token permissions are:
 
 The token must be restricted to the organization's private control repository.
 
-### 8.2 Ansible Deployment
+### 9.2 Ansible Deployment
 
 Ansible must support non-interactive installation and registration.
 
@@ -203,7 +248,7 @@ The deployment process must:
 - Preserve an existing server ID.
 - Complete installation without interactive input.
 
-### 8.3 GitHub Token
+### 9.3 GitHub Token
 
 GitGate 1.0 uses one Fine-grained PAT for registration and subsequent service operation.
 
@@ -218,7 +263,7 @@ The token must not appear in logs, command-line arguments or diagnostic output.
 
 Although the token technically has write permission, the running GitGate service uses it only for reading repository data and does not perform repository modifications during normal operation.
 
-### 8.4 Registration Process
+### 9.4 Registration Process
 
 The deployment or installation process must:
 
@@ -232,7 +277,7 @@ Registration must be idempotent.
 
 Redeployment must not create a new identity for an existing server.
 
-### 8.5 Concurrent Registration
+### 9.5 Concurrent Registration
 
 Multiple servers may be registered simultaneously in the same private control repository.
 
@@ -250,7 +295,7 @@ Retries must be bounded.
 
 A successful registration must never overwrite or remove registrations created by other concurrent installation processes.
 
-### 8.6 Server Identity and Lifecycle
+### 9.6 Server Identity and Lifecycle
 
 The server ID must remain stable across:
 
@@ -278,7 +323,7 @@ When a server is decommissioned, the administrator should normally mark its inve
 
 The server entry and ID remain available for historical consistency and possible future reactivation.
 
-## 9. Upgrade Requirements
+## 10. Upgrade Requirements
 
 Software upgrades must preserve:
 
@@ -290,10 +335,10 @@ Software upgrades must preserve:
 - GitHub repository settings.
 - GitHub token.
 - Global maximum TTL.
+- Selected firewall backend.
+- GitGate firewall ownership metadata.
 - Installation mode.
-- Permanent allowed ports.
 - Firewall migration backup.
-- Firewall ownership metadata.
 
 An upgrade must never:
 
@@ -302,13 +347,14 @@ An upgrade must never:
 - Extend TTL.
 - Restore expired access.
 - Replace administrator firewall configuration.
+- Silently change the selected firewall backend.
 - Silently change installation mode.
 
 Upgrades must be backward-compatible with supported persistent state formats or provide an explicit, validated migration procedure.
 
 If a state migration fails, the original state must remain recoverable.
 
-## 10. Health and Recovery
+## 11. Health and Recovery
 
 GitGateHealth is distributed and installed as a separate service.
 
@@ -321,16 +367,16 @@ It must not modify:
 - Grant expiration.
 - Firewall configuration.
 - Firewall backups.
+- Selected firewall backend.
 - Installation mode.
-- Permanent allowed ports.
 
 Recovery must not create access or extend TTL.
 
-## 11. Testing Strategy
+## 12. Testing Strategy
 
 Testing must cover four areas.
 
-### 11.1 Common Core
+### 12.1 Common Core
 
 Tests include:
 
@@ -347,24 +393,25 @@ Tests include:
 - Clock changes.
 - GitHub communication errors.
 
-### 11.2 Linux Platform
+### 12.2 Linux Platform
 
 Tests include:
 
-- Native nftables.
-- UFW.
-- firewalld.
-- Multiple firewall managers.
-- systemd integration.
+- Native nftables detection and integration.
+- iptables legacy detection and integration.
+- iptables-nft detection and integration.
+- Firewall infrastructure ownership.
 - IPv4 and IPv6.
+- systemd integration.
 - Firewall reloads.
-- Secure-mode migration and restoration.
+- Installation and uninstallation.
+- Secure-mode migration and restoration when implemented.
 - Administrative connectivity protection.
 - Interactive installation.
 - Non-interactive Ansible installation.
 - GitHub server registration.
 
-### 11.3 Windows Platform
+### 12.3 Windows Platform
 
 Tests include:
 
@@ -373,13 +420,13 @@ Tests include:
 - IPv4 and IPv6.
 - Firewall profiles.
 - Group Policy interactions.
-- Secure-mode migration and restoration.
+- Secure-mode migration and restoration when implemented.
 - Administrative connectivity protection.
 - Interactive installation.
 - Non-interactive Ansible installation.
 - GitHub server registration.
 
-### 11.4 Health and Recovery
+### 12.4 Health and Recovery
 
 Tests include:
 
@@ -390,10 +437,10 @@ Tests include:
 - Verified binary restoration.
 - Ledger corruption.
 - Missing firewall backup.
-- Firewall manager failure.
+- Firewall backend failure.
 - Time synchronization anomalies.
 
-## 12. Effective Firewall Testing
+## 13. Effective Firewall Testing
 
 Successful rule creation is not sufficient evidence of correct operation.
 
@@ -416,7 +463,7 @@ Required scenarios include:
 
 Testing must include IPv4 and IPv6 independently.
 
-## 13. Release Process
+## 14. Release Process
 
 Official releases are published through GitHub Releases.
 
@@ -432,7 +479,7 @@ Each release must include:
 
 Release artifacts must be verified before publication.
 
-## 14. Versioning
+## 15. Versioning
 
 GitGate follows Semantic Versioning.
 
@@ -448,7 +495,7 @@ Version changes:
 
 Persistent-state format changes must be documented.
 
-## 15. Release Quality Requirements
+## 16. Release Quality Requirements
 
 A release must not be published as stable unless:
 
@@ -457,7 +504,7 @@ A release must not be published as stable unless:
 - Supported Windows backend tests pass.
 - Health and recovery tests pass.
 - Effective firewall behavior is verified.
-- Both installation modes are tested.
+- Installation modes are tested where implemented.
 - Manual installation and registration are tested.
 - Ansible installation and registration are tested.
 - Concurrent server registration is tested.
@@ -466,7 +513,7 @@ A release must not be published as stable unless:
 
 Unsupported configurations must be clearly documented.
 
-## 16. Release Philosophy
+## 17. Release Philosophy
 
 GitGate prioritizes predictable behavior over feature count.
 

@@ -35,63 +35,6 @@ func (m *mockLinuxCommandRunner) Run(
 	return []byte(m.outputs[key]), nil
 }
 
-func TestDetectLinuxFirewallUFW(t *testing.T) {
-	runner := &mockLinuxCommandRunner{
-		available: map[string]bool{
-			"ufw": true,
-		},
-		outputs: map[string]string{
-			"ufw status": "Status: active\n",
-		},
-	}
-
-	result, err := detectLinuxFirewall(context.Background(), runner)
-	if err != nil {
-		t.Fatalf("detectLinuxFirewall() error = %v", err)
-	}
-
-	if len(result.Active) != 1 ||
-		result.Active[0] != LinuxFirewallUFW {
-		t.Fatalf("active managers = %v, want UFW", result.Active)
-	}
-
-	if result.Ambiguous {
-		t.Fatal("UFW detection must not be ambiguous")
-	}
-
-	if err := result.Validate(); err != nil {
-		t.Fatalf("Validate() error = %v", err)
-	}
-}
-
-func TestDetectLinuxFirewallFirewalld(t *testing.T) {
-	runner := &mockLinuxCommandRunner{
-		available: map[string]bool{
-			"firewall-cmd": true,
-		},
-		outputs: map[string]string{
-			"firewall-cmd --state": "running\n",
-		},
-	}
-
-	result, err := detectLinuxFirewall(context.Background(), runner)
-	if err != nil {
-		t.Fatalf("detectLinuxFirewall() error = %v", err)
-	}
-
-	if len(result.Active) != 1 ||
-		result.Active[0] != LinuxFirewallFirewalld {
-		t.Fatalf(
-			"active managers = %v, want firewalld",
-			result.Active,
-		)
-	}
-
-	if err := result.Validate(); err != nil {
-		t.Fatalf("Validate() error = %v", err)
-	}
-}
-
 func TestDetectLinuxFirewallNativeNFTables(t *testing.T) {
 	runner := &mockLinuxCommandRunner{
 		available: map[string]bool{
@@ -110,7 +53,7 @@ func TestDetectLinuxFirewallNativeNFTables(t *testing.T) {
 	if len(result.Active) != 1 ||
 		result.Active[0] != LinuxFirewallNFTables {
 		t.Fatalf(
-			"active managers = %v, want nftables",
+			"active implementations = %v, want nftables",
 			result.Active,
 		)
 	}
@@ -120,15 +63,14 @@ func TestDetectLinuxFirewallNativeNFTables(t *testing.T) {
 	}
 }
 
-func TestDetectLinuxFirewallDoesNotDuplicateNFTablesBackend(t *testing.T) {
+func TestDetectLinuxFirewallIPTablesLegacy(t *testing.T) {
 	runner := &mockLinuxCommandRunner{
 		available: map[string]bool{
-			"ufw": true,
-			"nft": true,
+			"iptables": true,
+			"nft":      true,
 		},
 		outputs: map[string]string{
-			"ufw status":       "Status: active\n",
-			"nft list ruleset": "table inet filter {}\n",
+			"iptables -V": "iptables v1.8.10 (legacy)",
 		},
 	}
 
@@ -138,9 +80,9 @@ func TestDetectLinuxFirewallDoesNotDuplicateNFTablesBackend(t *testing.T) {
 	}
 
 	if len(result.Active) != 1 ||
-		result.Active[0] != LinuxFirewallUFW {
+		result.Active[0] != LinuxFirewallIPTables {
 		t.Fatalf(
-			"active managers = %v, want only UFW",
+			"active implementations = %v, want iptables",
 			result.Active,
 		)
 	}
@@ -150,15 +92,14 @@ func TestDetectLinuxFirewallDoesNotDuplicateNFTablesBackend(t *testing.T) {
 	}
 }
 
-func TestDetectLinuxFirewallRejectsMultipleManagers(t *testing.T) {
+func TestDetectLinuxFirewallIPTablesNFT(t *testing.T) {
 	runner := &mockLinuxCommandRunner{
 		available: map[string]bool{
-			"ufw":          true,
-			"firewall-cmd": true,
+			"iptables": true,
+			"nft":      true,
 		},
 		outputs: map[string]string{
-			"ufw status":           "Status: active\n",
-			"firewall-cmd --state": "running\n",
+			"iptables -V": "iptables v1.8.10 (nf_tables)",
 		},
 	}
 
@@ -167,22 +108,26 @@ func TestDetectLinuxFirewallRejectsMultipleManagers(t *testing.T) {
 		t.Fatalf("detectLinuxFirewall() error = %v", err)
 	}
 
-	if !result.Ambiguous {
-		t.Fatal("expected ambiguous firewall configuration")
+	if len(result.Active) != 1 ||
+		result.Active[0] != LinuxFirewallIPTablesNFT {
+		t.Fatalf(
+			"active implementations = %v, want iptables-nft",
+			result.Active,
+		)
 	}
 
-	if err := result.Validate(); err == nil {
-		t.Fatal("Validate() expected an error")
+	if err := result.Validate(); err != nil {
+		t.Fatalf("Validate() error = %v", err)
 	}
 }
 
-func TestDetectLinuxFirewallNoActiveManager(t *testing.T) {
+func TestDetectLinuxFirewallRejectsUnknownIPTablesBackend(t *testing.T) {
 	runner := &mockLinuxCommandRunner{
 		available: map[string]bool{
-			"ufw": true,
+			"iptables": true,
 		},
 		outputs: map[string]string{
-			"ufw status": "Status: inactive\n",
+			"iptables -V": "iptables v1.8.10",
 		},
 	}
 
@@ -191,22 +136,25 @@ func TestDetectLinuxFirewallNoActiveManager(t *testing.T) {
 		t.Fatalf("detectLinuxFirewall() error = %v", err)
 	}
 
-	if len(result.Active) != 0 {
-		t.Fatalf("active managers = %v, want none", result.Active)
+	if len(result.ProbeErrors) != 1 {
+		t.Fatalf(
+			"ProbeErrors = %v, want one error",
+			result.ProbeErrors,
+		)
 	}
 
 	if err := result.Validate(); err == nil {
-		t.Fatal("Validate() expected an error")
+		t.Fatal("Validate() must reject unknown iptables backend")
 	}
 }
 
-func TestDetectLinuxFirewallRejectsUFWProbeError(t *testing.T) {
+func TestDetectLinuxFirewallRejectsIPTablesProbeError(t *testing.T) {
 	runner := &mockLinuxCommandRunner{
 		available: map[string]bool{
-			"ufw": true,
+			"iptables": true,
 		},
 		errors: map[string]error{
-			"ufw status": errors.New("permission denied"),
+			"iptables -V": errors.New("permission denied"),
 		},
 	}
 
@@ -217,40 +165,13 @@ func TestDetectLinuxFirewallRejectsUFWProbeError(t *testing.T) {
 
 	if len(result.ProbeErrors) != 1 {
 		t.Fatalf(
-			"ProbeErrors = %v, want one probe error",
+			"ProbeErrors = %v, want one error",
 			result.ProbeErrors,
 		)
 	}
 
 	if err := result.Validate(); err == nil {
-		t.Fatal("Validate() must reject an incomplete detection")
-	}
-}
-
-func TestDetectLinuxFirewallRejectsUnrecognizedUFWResponse(t *testing.T) {
-	runner := &mockLinuxCommandRunner{
-		available: map[string]bool{
-			"ufw": true,
-		},
-		outputs: map[string]string{
-			"ufw status": "unexpected response\n",
-		},
-	}
-
-	result, err := detectLinuxFirewall(context.Background(), runner)
-	if err != nil {
-		t.Fatalf("detectLinuxFirewall() error = %v", err)
-	}
-
-	if len(result.ProbeErrors) != 1 {
-		t.Fatalf(
-			"ProbeErrors = %v, want one probe error",
-			result.ProbeErrors,
-		)
-	}
-
-	if err := result.Validate(); err == nil {
-		t.Fatal("Validate() must reject an unrecognized response")
+		t.Fatal("Validate() must reject incomplete detection")
 	}
 }
 
@@ -271,13 +192,40 @@ func TestDetectLinuxFirewallRejectsNFTablesProbeError(t *testing.T) {
 
 	if len(result.ProbeErrors) != 1 {
 		t.Fatalf(
-			"ProbeErrors = %v, want one probe error",
+			"ProbeErrors = %v, want one error",
 			result.ProbeErrors,
 		)
 	}
 
 	if err := result.Validate(); err == nil {
-		t.Fatal("Validate() must reject an incomplete detection")
+		t.Fatal("Validate() must reject incomplete detection")
+	}
+}
+
+func TestDetectLinuxFirewallNoActiveImplementation(t *testing.T) {
+	runner := &mockLinuxCommandRunner{
+		available: map[string]bool{
+			"nft": true,
+		},
+		outputs: map[string]string{
+			"nft list ruleset": "",
+		},
+	}
+
+	result, err := detectLinuxFirewall(context.Background(), runner)
+	if err != nil {
+		t.Fatalf("detectLinuxFirewall() error = %v", err)
+	}
+
+	if len(result.Active) != 0 {
+		t.Fatalf(
+			"active implementations = %v, want none",
+			result.Active,
+		)
+	}
+
+	if err := result.Validate(); err == nil {
+		t.Fatal("Validate() must reject empty ruleset")
 	}
 }
 
@@ -292,5 +240,60 @@ func TestDetectLinuxFirewallRejectsNilRunner(t *testing.T) {
 	_, err := detectLinuxFirewall(context.Background(), nil)
 	if err == nil {
 		t.Fatal("expected error for nil runner")
+	}
+}
+
+func TestParseIPTablesBackend(t *testing.T) {
+	tests := []struct {
+		name    string
+		output  string
+		want    LinuxFirewallManager
+		wantErr bool
+	}{
+		{
+			name:   "legacy",
+			output: "iptables v1.8.10 (legacy)",
+			want:   LinuxFirewallIPTables,
+		},
+		{
+			name:   "nf_tables",
+			output: "iptables v1.8.10 (nf_tables)",
+			want:   LinuxFirewallIPTablesNFT,
+		},
+		{
+			name:    "unknown",
+			output:  "iptables v1.8.10",
+			wantErr: true,
+		},
+		{
+			name:    "empty",
+			output:  "",
+			wantErr: true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := parseIPTablesBackend(test.output)
+
+			if test.wantErr {
+				if err == nil {
+					t.Fatal("expected error")
+				}
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("parseIPTablesBackend() error = %v", err)
+			}
+
+			if got != test.want {
+				t.Fatalf(
+					"parseIPTablesBackend() = %q, want %q",
+					got,
+					test.want,
+				)
+			}
+		})
 	}
 }

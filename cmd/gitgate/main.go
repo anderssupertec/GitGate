@@ -131,7 +131,7 @@ func run() error {
 }
 
 func newFirewallBackend(
-	cfg config.Config,
+	_ config.Config,
 ) (firewall.Firewall, error) {
 	switch runtime.GOOS {
 	case "windows":
@@ -150,31 +150,23 @@ func newFirewallBackend(
 		)
 		if err != nil {
 			return nil, fmt.Errorf(
-				"detect Linux firewall: %w",
+				"detect Linux packet-filtering backend: %w",
 				err,
 			)
 		}
 
-		if err := firewall.ValidateLinuxUFWBackend(detection); err != nil {
+		if err := detection.Validate(); err != nil {
 			return nil, fmt.Errorf(
-				"validate Linux firewall: %w",
+				"validate Linux packet-filtering backend: %w",
 				err,
 			)
 		}
 
-		ownershipPath := cfg.StatePath + ".ufw-ownership.jsonl"
-
-		fw, err := firewall.NewUFWManagedFirewall(ownershipPath)
-		if err != nil {
-			return nil, err
-		}
-
-		log.Printf(
-			"Using managed UFW backend: ownership_registry=%s",
-			ownershipPath,
+		return nil, fmt.Errorf(
+			"Linux firewall backend for %q is not implemented yet; "+
+				"GitGate requires installation-time firewall preparation",
+			detection.Active[0],
 		)
-
-		return fw, nil
 
 	default:
 		return nil, fmt.Errorf(
