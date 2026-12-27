@@ -1,4 +1,3 @@
-
 # GitGate
 
 **Lightweight, GitHub-managed temporary firewall access for Linux and Windows servers.**
@@ -59,13 +58,13 @@ GitGateHealth must never modify access history, grant expiration timestamps, fir
 
 ## Firewall Modes
 
-The design specifies two installation modes.
+The architecture defines two installation modes.
 
 ### Preserve
 
 Preserves the administrator's existing firewall policy and manages only GitGate-owned temporary permissions.
 
-This mode does not guarantee that unrelated inbound ports are closed.
+This mode does not guarantee that unrelated inbound ports are closed. Existing administrator firewall rules remain effective.
 
 ### Secure
 
@@ -73,7 +72,40 @@ Establishes a controlled inbound default-deny policy, retaining explicitly selec
 
 Secure mode requires inspection, backup, controlled migration and verification of the effective firewall policy.
 
-Both modes are part of the product design. Platform-specific implementation is still in development.
+**Current implementation supports Preserve mode. Secure mode is not implemented.**
+
+## Linux Firewall Backends
+
+GitGate supports three Linux packet-filtering backends:
+
+- **nftables** — native nftables management.
+- **iptables** — iptables legacy.
+- **iptables-nft** — iptables using the nftables kernel infrastructure.
+
+UFW and firewalld are not separate GitGate backends. GitGate identifies and manages the underlying packet-filtering mechanism.
+
+The selected backend is stored in the local configuration under `firewall.backend`. The running service validates and uses this configured backend rather than silently selecting another one.
+
+Linux firewall infrastructure preparation is implemented as a separate operation intended for integration with the future installer.
+
+GitGate does not flush the complete firewall ruleset or intentionally modify unrelated administrator-owned firewall objects.
+
+## Local Configuration
+
+A sample local configuration is provided in [`config.example.yaml`](config.example.yaml).
+
+Important settings include:
+
+- `server.id` — stable UUIDv4 identifying the local server.
+- `github.repository` — private control repository in `owner/repository` format.
+- `github.branch` — branch containing the control configuration.
+- `github.poll_interval` — GitHub polling interval.
+- `access.global_max_ttl` — local maximum grant duration.
+- `firewall.mode` — currently `preserve`.
+- `firewall.backend` — Linux backend selection: `nftables`, `iptables` or `iptables-nft`.
+- `state.path` — local persistent state file.
+
+The Linux backend must match the firewall infrastructure prepared on the server.
 
 ## GitHub Control Repository
 
@@ -89,51 +121,3 @@ gitgate-control/
     ├── user-one.yaml
     ├── user-two.yaml
     └── administrator.yaml
-```
-
-The public GitGate repository contains application source code and documentation. It is independent of the private control repository.
-
-## Supported Platforms
-
-Planned initial targets:
-
-| Platform | Firewall integration | Service manager |
-|---|---|---|
-| Linux amd64 | nftables | systemd |
-| Windows amd64 | Windows Defender Firewall | Windows Service |
-
-Platform-specific firewall backends, installation and recovery components are under development.
-
-## Technology
-
-- Go
-- GitHub REST API
-- YAML configuration
-- Persistent local state
-- Linux and Windows platform integration
-
-## Project Status
-
-**Pre-release — active development.**
-
-The current codebase contains the core components for GitHub communication, configuration and event processing, persistent grant state, expiration and firewall reconciliation interfaces.
-
-The following components are still under development:
-
-- Application entry points and service integration.
-- Linux and Windows firewall backends.
-- Installation and server registration.
-- GitGateHealth.
-- Secure firewall policy installation and restoration.
-
-GitGate is not yet ready for production deployment.
-
-## Documentation
-
-Architecture and design documentation:
-
-[`docs/architecture/`](docs/architecture/)
-
-## License
-
-Apache License 2.0. See [LICENSE](LICENSE).
