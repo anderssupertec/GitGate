@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/anderssupertec/GitGate/internal/config"
@@ -12,13 +15,24 @@ import (
 )
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	ctx, stop := signal.NotifyContext(
+		context.Background(),
+		os.Interrupt,
+		syscall.SIGTERM,
+	)
+	defer stop()
+
+	if err := runWithContext(ctx, os.Args[1:]); err != nil {
 		log.Printf("GitGateHealth: %v", err)
 		os.Exit(1)
 	}
 }
 
 func run(args []string) error {
+	return runWithContext(context.Background(), args)
+}
+
+func runWithContext(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("gitgate-health", flag.ContinueOnError)
 
 	configPath := flags.String(
@@ -31,6 +45,18 @@ func run(args []string) error {
 		"max-age",
 		0,
 		"maximum allowed heartbeat age; defaults to three polling intervals",
+	)
+
+	watch := flags.Bool(
+		"watch",
+		false,
+		"continuously monitor GitGate health",
+	)
+
+	interval := flags.Duration(
+		"interval",
+		0,
+		"health monitoring interval; defaults to the configured polling interval",
 	)
 
 	if err := flags.Parse(args); err != nil {
@@ -55,12 +81,52 @@ func run(args []string) error {
 		allowedAge = 3 * cfg.PollInterval
 	}
 
+	checkInterval := *interval
+	if checkInterval == 0 {
+		checkInterval = cfg.PollInterval
+	}
+
+	if checkInterval <= 0 {
+		return fmt.Errorf("monitoring interval must be greater than zero")
+	}
+
+	if *watch {
+		fmt.Printf(
+			"GitGateHealth continuous monitoring started (interval: %s)\n",
+			checkInterval,
+		)
+
+		return health.RunMonitor(
+			ctx,
+			cfg.StatePath,
+			allowedAge,
+			checkInterval,
+			func(report health.Report, checkErr error) {
+				printHealthReport(report, checkErr)
+			},
+		)
+	}
+
 	report, checkErr := health.CheckGitGate(
 		cfg.StatePath,
 		time.Now().UTC(),
 		allowedAge,
 	)
 
+	printHealthReport(report, checkErr)
+
+	if checkErr != nil {
+		return checkErr
+	}
+
+	if report.State != health.StateHealthy {
+		return fmt.Errorf("GitGate is not healthy")
+	}
+
+	return nil
+}
+
+func printHealthReport(report health.Report, checkErr error) {
 	fmt.Printf("GitGate health: %s\n", report.State)
 	fmt.Printf("Reason: %s\n", report.Reason)
 
@@ -80,12 +146,8 @@ func run(args []string) error {
 	}
 
 	if checkErr != nil {
-		return checkErr
+		fmt.Printf("Check error: %v\n", checkErr)
 	}
 
-	if report.State != health.StateHealthy {
-		return fmt.Errorf("GitGate is not healthy")
-	}
-
-	return nil
+	fmt.Println()
 }

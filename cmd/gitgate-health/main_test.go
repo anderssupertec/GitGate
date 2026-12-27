@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -141,5 +142,53 @@ func TestRunRejectsMissingConfig(t *testing.T) {
 
 	if !strings.Contains(err.Error(), "load configuration") {
 		t.Errorf("run() error = %q, want configuration error", err)
+	}
+}
+
+func TestRunWatchPerformsInitialCheckAndStopsOnCancellation(t *testing.T) {
+	configPath, statePath := writeTestConfig(t)
+
+	if err := health.WriteProcessHeartbeat(
+		statePath,
+		time.Now().UTC(),
+		os.Getpid(),
+	); err != nil {
+		t.Fatalf("write heartbeat: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := runWithContext(ctx, []string{
+		"-config",
+		configPath,
+		"-watch",
+	})
+
+	if err != nil {
+		t.Fatalf("runWithContext() error = %v", err)
+	}
+}
+
+func TestRunWatchRejectsNonPositiveInterval(t *testing.T) {
+	configPath, _ := writeTestConfig(t)
+
+	err := run([]string{
+		"-config",
+		configPath,
+		"-watch",
+		"-interval",
+		"-1s",
+	})
+
+	if err == nil {
+		t.Fatal("run() error = nil, want invalid interval error")
+	}
+
+	if !strings.Contains(err.Error(), "monitoring interval") {
+		t.Errorf(
+			"run() error = %q, want monitoring interval error",
+			err,
+		)
 	}
 }
