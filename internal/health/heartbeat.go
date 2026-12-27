@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -94,36 +95,47 @@ func writeHeartbeatAt(heartbeatPath string, heartbeat Heartbeat) error {
 		return fmt.Errorf("encode heartbeat: %w", err)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(heartbeatPath), 0700); err != nil {
+	dir := filepath.Dir(heartbeatPath)
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return fmt.Errorf("create heartbeat directory: %w", err)
 	}
 
-	file, err := os.OpenFile(
-		heartbeatPath,
-		os.O_CREATE|os.O_WRONLY|os.O_TRUNC,
-		0600,
-	)
+	file, err := os.CreateTemp(dir, ".heartbeat-*")
 	if err != nil {
-		return fmt.Errorf("open heartbeat file: %w", err)
+		return fmt.Errorf("create temporary heartbeat file: %w", err)
 	}
 
-	if err := file.Chmod(0600); err != nil {
+	tempPath := file.Name()
+	defer func() {
+		_ = os.Remove(tempPath)
+	}()
+
+	if err := setHeartbeatFilePermissions(file); err != nil {
 		_ = file.Close()
-		return fmt.Errorf("set heartbeat permissions: %w", err)
+		return fmt.Errorf("set temporary heartbeat permissions: %w", err)
 	}
 
-	if _, err := file.Write(data); err != nil {
+	n, err := file.Write(data)
+	if err != nil {
 		_ = file.Close()
-		return fmt.Errorf("write heartbeat: %w", err)
+		return fmt.Errorf("write temporary heartbeat: %w", err)
+	}
+	if n != len(data) {
+		_ = file.Close()
+		return fmt.Errorf("write temporary heartbeat: %w", io.ErrShortWrite)
 	}
 
 	if err := file.Sync(); err != nil {
 		_ = file.Close()
-		return fmt.Errorf("sync heartbeat: %w", err)
+		return fmt.Errorf("sync temporary heartbeat: %w", err)
 	}
 
 	if err := file.Close(); err != nil {
-		return fmt.Errorf("close heartbeat: %w", err)
+		return fmt.Errorf("close temporary heartbeat: %w", err)
+	}
+
+	if err := replaceHeartbeatFile(tempPath, heartbeatPath); err != nil {
+		return fmt.Errorf("replace heartbeat file: %w", err)
 	}
 
 	return nil
@@ -140,14 +152,27 @@ func ReadHeartbeat(statePath string) (Heartbeat, error) {
 }
 
 // ReadHeartbeatAt loads and validates a heartbeat from the explicitly supplied path.
+// Temporary Windows sharing conflicts are retried for a bounded period.
 func ReadHeartbeatAt(heartbeatPath string) (Heartbeat, error) {
 	if strings.TrimSpace(heartbeatPath) == "" {
 		return Heartbeat{}, errors.New("heartbeat path is required")
 	}
 
-	data, err := os.ReadFile(heartbeatPath)
-	if err != nil {
-		return Heartbeat{}, fmt.Errorf("read heartbeat: %w", err)
+	var data []byte
+	var err error
+
+	for attempt := 0; ; attempt++ {
+		data, err = os.ReadFile(heartbeatPath)
+		if err == nil {
+			break
+		}
+
+		if attempt >= heartbeatReadRetryCount ||
+			!isRetryableHeartbeatReadError(err) {
+			return Heartbeat{}, fmt.Errorf("read heartbeat: %w", err)
+		}
+
+		time.Sleep(heartbeatReadRetryDelay())
 	}
 
 	var heartbeat Heartbeat

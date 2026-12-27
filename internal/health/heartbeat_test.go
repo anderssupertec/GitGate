@@ -1,9 +1,11 @@
 package health
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 )
@@ -229,5 +231,111 @@ func TestReadHeartbeatRejectsInvalidJSON(t *testing.T) {
 func TestReadHeartbeatAtRejectsInvalidArguments(t *testing.T) {
 	if _, err := ReadHeartbeatAt(""); err == nil {
 		t.Fatal("ReadHeartbeatAt() error = nil, want error")
+	}
+}
+
+func TestHeartbeatAtomicReplacementWithConcurrentReaders(t *testing.T) {
+	heartbeatPath := filepath.Join(
+		t.TempDir(),
+		"health",
+		"heartbeat.json",
+	)
+
+	initialTime := time.Date(
+		2026, 12, 28, 10, 0, 0, 0, time.UTC,
+	)
+
+	if err := WriteHeartbeatAt(heartbeatPath, initialTime, 1000); err != nil {
+		t.Fatalf("initial WriteHeartbeatAt() error = %v", err)
+	}
+
+	const (
+		readerCount = 4
+		writeCount  = 100
+	)
+
+	start := make(chan struct{})
+	ready := make(chan struct{}, readerCount)
+	done := make(chan struct{})
+	errors := make(chan error, readerCount)
+
+	var readers sync.WaitGroup
+
+	for reader := 0; reader < readerCount; reader++ {
+		readers.Add(1)
+
+		go func() {
+			defer readers.Done()
+
+			<-start
+			ready <- struct{}{}
+
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+
+				heartbeat, err := ReadHeartbeatAt(heartbeatPath)
+				if err != nil {
+					errors <- fmt.Errorf("ReadHeartbeatAt() error = %w", err)
+					return
+				}
+
+				if heartbeat.Timestamp.IsZero() {
+					errors <- fmt.Errorf("reader observed zero timestamp")
+					return
+				}
+
+				if heartbeat.PID <= 0 {
+					errors <- fmt.Errorf(
+						"reader observed invalid PID: %d",
+						heartbeat.PID,
+					)
+					return
+				}
+			}
+		}()
+	}
+
+	close(start)
+
+	for reader := 0; reader < readerCount; reader++ {
+		<-ready
+	}
+
+	for i := 0; i < writeCount; i++ {
+		at := initialTime.Add(time.Duration(i+1) * time.Second)
+
+		if err := WriteHeartbeatAt(heartbeatPath, at, 1000+i); err != nil {
+			close(done)
+			readers.Wait()
+			t.Fatalf("WriteHeartbeatAt() iteration %d error = %v", i, err)
+		}
+	}
+
+	close(done)
+	readers.Wait()
+	close(errors)
+
+	for err := range errors {
+		t.Error(err)
+	}
+
+	if _, err := ReadHeartbeatAt(heartbeatPath); err != nil {
+		t.Fatalf("final ReadHeartbeatAt() error = %v", err)
+	}
+
+	tempFiles, err := filepath.Glob(filepath.Join(
+		filepath.Dir(heartbeatPath),
+		".heartbeat-*",
+	))
+	if err != nil {
+		t.Fatalf("Glob() error = %v", err)
+	}
+
+	if len(tempFiles) != 0 {
+		t.Errorf("temporary heartbeat files remain: %v", tempFiles)
 	}
 }
