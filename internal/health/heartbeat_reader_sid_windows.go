@@ -328,6 +328,9 @@ func setHeartbeatDirectoryACL(
 // The heartbeat file must be a direct child of the directory.
 // Parent directory ACLs are never changed.
 //
+// Existing reparse points in the parent path and heartbeat directory
+// are rejected before ACL changes are made.
+//
 // Object type, reparse-point status, owner verification, and DACL
 // modification are performed through the same handle.
 func PrepareHeartbeatDirectoryForReaderSID(
@@ -368,9 +371,31 @@ func PrepareHeartbeatDirectoryForReaderSID(
 		return err
 	}
 
+	parentDirectory := filepath.Dir(directory)
+
+	if err := verifyHeartbeatPathNoReparsePoints(
+		parentDirectory,
+		true,
+	); err != nil {
+		return fmt.Errorf(
+			"verify heartbeat parent directory path: %w",
+			err,
+		)
+	}
+
 	if err := os.Mkdir(directory, 0700); err != nil &&
 		!errors.Is(err, os.ErrExist) {
 		return fmt.Errorf("create heartbeat directory: %w", err)
+	}
+
+	if err := verifyHeartbeatPathNoReparsePoints(
+		directory,
+		true,
+	); err != nil {
+		return fmt.Errorf(
+			"verify heartbeat directory path: %w",
+			err,
+		)
 	}
 
 	if err := setHeartbeatDirectoryACL(
