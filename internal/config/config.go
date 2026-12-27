@@ -34,6 +34,18 @@ type Config struct {
 	PollInterval time.Duration
 	GlobalMaxTTL time.Duration
 	StatePath    string
+
+	HealthHeartbeatPath string
+}
+
+// EffectiveHeartbeatPath returns the configured heartbeat path.
+// If no separate path is configured, it preserves the legacy location.
+func (c Config) EffectiveHeartbeatPath() string {
+	if strings.TrimSpace(c.HealthHeartbeatPath) != "" {
+		return c.HealthHeartbeatPath
+	}
+
+	return c.StatePath + ".heartbeat"
 }
 
 // Validate checks whether the runtime configuration is valid.
@@ -83,6 +95,18 @@ func (c Config) Validate() error {
 
 	if strings.TrimSpace(c.StatePath) == "" {
 		return errors.New("state path is required")
+	}
+
+	if c.HealthHeartbeatPath != "" {
+		if strings.TrimSpace(c.HealthHeartbeatPath) == "" {
+			return errors.New("health heartbeat path must not be empty")
+		}
+
+		if strings.TrimSpace(c.HealthHeartbeatPath) != c.HealthHeartbeatPath {
+			return errors.New(
+				"health heartbeat path must not contain surrounding whitespace",
+			)
+		}
 	}
 
 	seenPorts := make(map[PermanentAllowedPort]struct{}, len(c.PermanentAllowedPorts))

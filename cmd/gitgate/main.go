@@ -130,10 +130,13 @@ func runService(configPath string) error {
 	)
 	defer stop()
 
+	heartbeatPath := cfg.EffectiveHeartbeatPath()
+
 	log.Printf(
-		"GitGate started: poll_interval=%s state=%s",
+		"GitGate started: poll_interval=%s state=%s heartbeat=%s",
 		cfg.PollInterval,
 		cfg.StatePath,
+		heartbeatPath,
 	)
 
 	if err := poller.RunWithSuccess(
@@ -143,8 +146,8 @@ func runService(configPath string) error {
 			log.Printf("Polling error: %v", err)
 		},
 		func(completedAt time.Time) error {
-			if err := health.WriteProcessHeartbeat(
-				cfg.StatePath,
+			if err := health.WriteProcessHeartbeatAt(
+				heartbeatPath,
 				completedAt,
 				os.Getpid(),
 			); err != nil {

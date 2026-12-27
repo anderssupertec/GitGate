@@ -21,8 +21,8 @@ func validConfig() Config {
 				Port:     22,
 			},
 		},
-		PollInterval: 30 * time.Second,
-		GlobalMaxTTL: 24 * time.Hour,
+		PollInterval: time.Duration(30) * time.Second,
+		GlobalMaxTTL: time.Duration(24) * time.Hour,
 		StatePath:    `C:\ProgramData\GitGate\state.jsonl`,
 	}
 }
@@ -168,6 +168,20 @@ func TestConfigValidateRejectsInvalidFields(t *testing.T) {
 			want: "state path is required",
 		},
 		{
+			name: "whitespace health heartbeat path",
+			modify: func(c *Config) {
+				c.HealthHeartbeatPath = "   "
+			},
+			want: "health heartbeat path",
+		},
+		{
+			name: "health heartbeat path with surrounding whitespace",
+			modify: func(c *Config) {
+				c.HealthHeartbeatPath = " /var/run/gitgate/heartbeat.json "
+			},
+			want: "surrounding whitespace",
+		},
+		{
 			name: "unsupported permanent port protocol",
 			modify: func(c *Config) {
 				c.PermanentAllowedPorts[0].Protocol = "icmp"
@@ -227,6 +241,39 @@ func TestConfigValidateAcceptsBothFirewallModes(t *testing.T) {
 
 			if err := config.Validate(); err != nil {
 				t.Fatalf("Validate() error = %v, want nil", err)
+			}
+		})
+	}
+}
+
+func TestConfigEffectiveHeartbeatPath(t *testing.T) {
+	tests := []struct {
+		name           string
+		configuredPath string
+		want           string
+	}{
+		{
+			name: "legacy fallback",
+			want: `C:\ProgramData\GitGate\state.jsonl.heartbeat`,
+		},
+		{
+			name:           "configured path",
+			configuredPath: `C:\ProgramData\GitGate\Health\heartbeat.json`,
+			want:           `C:\ProgramData\GitGate\Health\heartbeat.json`,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			config := validConfig()
+			config.HealthHeartbeatPath = test.configuredPath
+
+			if got := config.EffectiveHeartbeatPath(); got != test.want {
+				t.Errorf(
+					"EffectiveHeartbeatPath() = %q, want %q",
+					got,
+					test.want,
+				)
 			}
 		})
 	}

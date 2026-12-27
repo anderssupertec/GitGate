@@ -41,6 +41,10 @@ type yamlConfig struct {
 	State struct {
 		Path string `yaml:"path"`
 	} `yaml:"state"`
+
+	Health struct {
+		HeartbeatPath string `yaml:"heartbeat_path"`
+	} `yaml:"health"`
 }
 
 // Load reads and validates a YAML configuration file.
@@ -108,6 +112,7 @@ func LoadFrom(reader io.Reader) (Config, error) {
 		PollInterval:         pollInterval,
 		GlobalMaxTTL:         globalMaxTTL,
 		StatePath:            raw.State.Path,
+		HealthHeartbeatPath:  raw.Health.HeartbeatPath,
 	}
 
 	for _, entry := range raw.Firewall.PermanentAllowedPorts {

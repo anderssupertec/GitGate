@@ -69,6 +69,14 @@ func TestLoadFromValidYAML(t *testing.T) {
 		t.Errorf("StatePath = %q", config.StatePath)
 	}
 
+	if config.HealthHeartbeatPath != "" {
+		t.Errorf("HealthHeartbeatPath = %q, want empty", config.HealthHeartbeatPath)
+	}
+
+	if got, want := config.EffectiveHeartbeatPath(), config.StatePath+".heartbeat"; got != want {
+		t.Errorf("EffectiveHeartbeatPath() = %q, want %q", got, want)
+	}
+
 	if len(config.PermanentAllowedPorts) != 2 {
 		t.Fatalf(
 			"PermanentAllowedPorts length = %d, want 2",
@@ -90,6 +98,85 @@ func TestLoadFromValidYAML(t *testing.T) {
 				expected,
 			)
 		}
+	}
+}
+
+func TestLoadFromReadsHealthHeartbeatPath(t *testing.T) {
+	input := validYAML + `
+health:
+  heartbeat_path: "/run/gitgate-health/heartbeat.json"
+`
+
+	config, err := LoadFrom(strings.NewReader(input))
+	if err != nil {
+		t.Fatalf("LoadFrom() error = %v, want nil", err)
+	}
+
+	const expected = "/run/gitgate-health/heartbeat.json"
+
+	if config.HealthHeartbeatPath != expected {
+		t.Errorf(
+			"HealthHeartbeatPath = %q, want %q",
+			config.HealthHeartbeatPath,
+			expected,
+		)
+	}
+
+	if got := config.EffectiveHeartbeatPath(); got != expected {
+		t.Errorf(
+			"EffectiveHeartbeatPath() = %q, want %q",
+			got,
+			expected,
+		)
+	}
+}
+
+func TestLoadFromRejectsInvalidHealthHeartbeatPath(t *testing.T) {
+	tests := []struct {
+		name string
+		path string
+		want string
+	}{
+		{
+			name: "whitespace only",
+			path: "   ",
+			want: "health heartbeat path",
+		},
+		{
+			name: "leading whitespace",
+			path: " /run/gitgate-health/heartbeat.json",
+			want: "surrounding whitespace",
+		},
+		{
+			name: "trailing whitespace",
+			path: "/run/gitgate-health/heartbeat.json ",
+			want: "surrounding whitespace",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			input := validYAML + fmt.Sprintf(
+				"\nhealth:\n  heartbeat_path: %q\n",
+				test.path,
+			)
+
+			_, err := LoadFrom(strings.NewReader(input))
+			if err == nil {
+				t.Fatal("LoadFrom() error = nil, want error")
+			}
+
+			if !strings.Contains(
+				strings.ToLower(err.Error()),
+				strings.ToLower(test.want),
+			) {
+				t.Fatalf(
+					"LoadFrom() error = %q, want it to contain %q",
+					err,
+					test.want,
+				)
+			}
+		})
 	}
 }
 
@@ -135,6 +222,14 @@ func TestLoadFromRejectsInvalidInput(t *testing.T) {
 			name: "unknown field",
 			input: validYAML + `
 unknown_field: true
+`,
+			want: "unknown_field",
+		},
+		{
+			name: "unknown health field",
+			input: validYAML + `
+health:
+  unknown_field: true
 `,
 			want: "unknown_field",
 		},
