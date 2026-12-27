@@ -68,6 +68,36 @@ func WriteProcessHeartbeatAt(heartbeatPath string, at time.Time, pid int) error 
 	})
 }
 
+// WriteProcessHeartbeatAtWithReaderGroup persists a heartbeat with the current
+// process identity and grants read access to the configured Linux reader group.
+//
+// The heartbeat directory must already have been prepared with
+// PrepareHeartbeatDirectoryForReaderGroup.
+func WriteProcessHeartbeatAtWithReaderGroup(
+	heartbeatPath string,
+	at time.Time,
+	pid int,
+	readerGID uint32,
+) error {
+	identity, err := ProcessIdentity(pid)
+	if err != nil {
+		return fmt.Errorf("get process identity: %w", err)
+	}
+
+	return writeHeartbeatAtWithPermissions(
+		heartbeatPath,
+		Heartbeat{
+			Timestamp:       at,
+			PID:             pid,
+			ProcessIdentity: identity,
+		},
+		func(file *os.File) error {
+			return setHeartbeatFilePermissionsForReaderGroup(file, readerGID)
+		},
+		false,
+	)
+}
+
 // writeHeartbeat is retained for compatibility with existing package tests.
 func writeHeartbeat(statePath string, heartbeat Heartbeat) error {
 	if strings.TrimSpace(statePath) == "" {
@@ -78,6 +108,20 @@ func writeHeartbeat(statePath string, heartbeat Heartbeat) error {
 }
 
 func writeHeartbeatAt(heartbeatPath string, heartbeat Heartbeat) error {
+	return writeHeartbeatAtWithPermissions(
+		heartbeatPath,
+		heartbeat,
+		setHeartbeatFilePermissions,
+		true,
+	)
+}
+
+func writeHeartbeatAtWithPermissions(
+	heartbeatPath string,
+	heartbeat Heartbeat,
+	setPermissions func(*os.File) error,
+	createDirectory bool,
+) error {
 	if strings.TrimSpace(heartbeatPath) == "" {
 		return errors.New("heartbeat path is required")
 	}
@@ -86,6 +130,9 @@ func writeHeartbeatAt(heartbeatPath string, heartbeat Heartbeat) error {
 	}
 	if heartbeat.PID <= 0 {
 		return errors.New("process ID must be greater than zero")
+	}
+	if setPermissions == nil {
+		return errors.New("heartbeat file permissions function is required")
 	}
 
 	heartbeat.Timestamp = heartbeat.Timestamp.UTC()
@@ -96,8 +143,22 @@ func writeHeartbeatAt(heartbeatPath string, heartbeat Heartbeat) error {
 	}
 
 	dir := filepath.Dir(heartbeatPath)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return fmt.Errorf("create heartbeat directory: %w", err)
+
+	if createDirectory {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return fmt.Errorf("create heartbeat directory: %w", err)
+		}
+	} else {
+		info, err := os.Lstat(dir)
+		if err != nil {
+			return fmt.Errorf("inspect prepared heartbeat directory: %w", err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return errors.New("prepared heartbeat directory must not be a symbolic link")
+		}
+		if !info.IsDir() {
+			return errors.New("prepared heartbeat path is not a directory")
+		}
 	}
 
 	file, err := os.CreateTemp(dir, ".heartbeat-*")
@@ -110,7 +171,7 @@ func writeHeartbeatAt(heartbeatPath string, heartbeat Heartbeat) error {
 		_ = os.Remove(tempPath)
 	}()
 
-	if err := setHeartbeatFilePermissions(file); err != nil {
+	if err := setPermissions(file); err != nil {
 		_ = file.Close()
 		return fmt.Errorf("set temporary heartbeat permissions: %w", err)
 	}

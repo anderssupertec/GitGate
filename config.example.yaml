@@ -24,13 +24,24 @@ firewall:
 state:
   path: "/var/lib/gitgate/state.jsonl"
 
-# Optional separate health heartbeat location.
-# If omitted, GitGate uses state.path + ".heartbeat".
+# Optional health heartbeat configuration.
 #
-# Linux example:
+# If heartbeat_path is omitted, GitGate uses state.path + ".heartbeat".
+#
+# Linux:
+#   heartbeat_path: "/run/gitgate-health/heartbeat.json"
+#   reader_gid: 1234
+#
+# reader_gid is the numeric GID of the dedicated group allowed to read
+# the heartbeat. It is optional and will be used by the Linux permission
+# implementation. The group and directory must be prepared separately.
+#
+# Windows:
+#   heartbeat_path: 'C:\ProgramData\GitGate\Health\heartbeat.json'
+#
+# Windows access permissions will be configured through NTFS ACLs
+# in a separate implementation stage.
+#
 # health:
 #   heartbeat_path: "/run/gitgate-health/heartbeat.json"
-#
-# Windows example:
-# health:
-#   heartbeat_path: 'C:\ProgramData\GitGate\Health\heartbeat.json'
+#   reader_gid: 1234

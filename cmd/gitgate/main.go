@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"time"
 
@@ -132,6 +133,24 @@ func runService(configPath string) error {
 
 	heartbeatPath := cfg.EffectiveHeartbeatPath()
 
+	if cfg.HealthReaderGID != nil {
+		if err := health.PrepareHeartbeatDirectoryForReaderGroup(
+			filepath.Dir(heartbeatPath),
+			*cfg.HealthReaderGID,
+		); err != nil {
+			return fmt.Errorf(
+				"prepare health heartbeat directory for reader group: %w",
+				err,
+			)
+		}
+
+		log.Printf(
+			"Health heartbeat reader group enabled: gid=%d directory=%s",
+			*cfg.HealthReaderGID,
+			filepath.Dir(heartbeatPath),
+		)
+	}
+
 	log.Printf(
 		"GitGate started: poll_interval=%s state=%s heartbeat=%s",
 		cfg.PollInterval,
@@ -146,6 +165,19 @@ func runService(configPath string) error {
 			log.Printf("Polling error: %v", err)
 		},
 		func(completedAt time.Time) error {
+			if cfg.HealthReaderGID != nil {
+				if err := health.WriteProcessHeartbeatAtWithReaderGroup(
+					heartbeatPath,
+					completedAt,
+					os.Getpid(),
+					*cfg.HealthReaderGID,
+				); err != nil {
+					return fmt.Errorf("write health heartbeat: %w", err)
+				}
+
+				return nil
+			}
+
 			if err := health.WriteProcessHeartbeatAt(
 				heartbeatPath,
 				completedAt,

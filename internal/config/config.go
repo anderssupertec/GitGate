@@ -36,6 +36,7 @@ type Config struct {
 	StatePath    string
 
 	HealthHeartbeatPath string
+	HealthReaderGID     *uint32
 }
 
 // EffectiveHeartbeatPath returns the configured heartbeat path.
