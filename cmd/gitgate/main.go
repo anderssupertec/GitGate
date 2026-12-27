@@ -35,14 +35,30 @@ func main() {
 }
 
 func run() error {
-	configPath := flag.String(
+	if len(os.Args) > 1 && os.Args[1] == "install" {
+		return runInstall(os.Args[2:])
+	}
+
+	flags := flag.NewFlagSet("gitgate", flag.ContinueOnError)
+	configPath := flags.String(
 		"config",
 		"gitgate.yaml",
 		"path to GitGate YAML configuration",
 	)
-	flag.Parse()
 
-	cfg, err := config.Load(*configPath)
+	if err := flags.Parse(os.Args[1:]); err != nil {
+		return err
+	}
+
+	if flags.NArg() != 0 {
+		return fmt.Errorf("unexpected arguments: %v", flags.Args())
+	}
+
+	return runService(*configPath)
+}
+
+func runService(configPath string) error {
+	cfg, err := config.Load(configPath)
 	if err != nil {
 		return fmt.Errorf("load configuration: %w", err)
 	}
