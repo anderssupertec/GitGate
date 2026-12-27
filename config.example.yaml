@@ -1,0 +1,25 @@
+﻿# GitGate local configuration example.
+#
+# Linux firewall.backend must match the backend detected and prepared
+# during installation. Supported values:
+#   nftables
+#   iptables
+#   iptables-nft
+
+server:
+  id: "550e8400-e29b-41d4-a716-446655440000"
+
+github:
+  repository: "organization/gitgate-control"
+  branch: "main"
+  poll_interval: 30s
+
+access:
+  global_max_ttl: 24h
+
+firewall:
+  mode: preserve
+  backend: nftables
+
+state:
+  path: "/var/lib/gitgate/state.jsonl"
