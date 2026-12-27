@@ -5,7 +5,7 @@
 GitGate uses two configuration sources:
 
 1. GitHub repository configuration — server inventory, access policies and user access events.
-2. Local server configuration — server identity, GitHub connection settings, installation mode and platform-specific settings.
+2. Local server configuration — server identity, GitHub connection settings and platform-specific settings.
 
 GitGate uses two separate GitHub repositories:
 
@@ -22,21 +22,19 @@ The local persistent state is authoritative for grants already accepted by the s
 
 The running GitGate service uses the configured GitHub token to read repository data. Although the token technically has read/write permissions, the service does not perform repository modifications during normal operation.
 
-Server registration and repository modifications are performed by the installer or a separate authorized administrative process.
+Server registration and repository modifications are intended to be performed by the installer or a separate authorized administrative process. Automated registration is not yet implemented.
 
 ## 2. GitHub Repository Structure
 
 The recommended private control repository structure is:
 
-```text
-gitgate-control/
-├── inventory.yaml
-├── policies.yaml
-└── access/
-    ├── alexey.yaml
-    ├── elena.yaml
-    └── admin.yaml
-```
+    gitgate-control/
+    ├── inventory.yaml
+    ├── policies.yaml
+    └── access/
+        ├── alexey.yaml
+        ├── elena.yaml
+        └── admin.yaml
 
 All files must be validated before their contents are used.
 
@@ -50,21 +48,19 @@ The inventory defines registered servers and their attributes.
 
 Example:
 
-```yaml
-servers:
-  vps-01:
-    id: "550e8400-e29b-41d4-a716-446655440000"
-    tags:
-      - prod
-      - web
-    status: active
+    servers:
+      vps-01:
+        id: "550e8400-e29b-41d4-a716-446655440000"
+        tags:
+          - prod
+          - web
+        status: active
 
-  vps-02:
-    id: "a3c5f8e2-7d91-4b60-9e24-123456789abc"
-    tags:
-      - staging
-    status: active
-```
+      vps-02:
+        id: "a3c5f8e2-7d91-4b60-9e24-123456789abc"
+        tags:
+          - staging
+        status: active
 
 ### 3.1 Server Identity
 
@@ -104,7 +100,9 @@ A disabled server:
 - Does not have its identity automatically deleted.
 - Can be returned to active status by an administrator.
 
-Previously accepted grants remain governed by their original expiration timestamps. Disabling a server must not silently extend, recreate or otherwise modify previously accepted grants.
+When a server is disabled, GitGate attempts to revoke its existing grants. If firewall removal fails, revocation remains pending and is retried during subsequent processing.
+
+Previously revoked grants are not restored when a server becomes active again.
 
 When a server is decommissioned, its inventory entry should normally be retained with status `disabled`.
 
@@ -114,13 +112,11 @@ Policies define the maximum access duration and other restrictions applicable to
 
 Example:
 
-```yaml
-max_duration: 8h
+    max_duration: 8h
 
-allowed_protocols:
-  - tcp
-  - udp
-```
+    allowed_protocols:
+      - tcp
+      - udp
 
 The effective maximum duration is the most restrictive applicable limit:
 
@@ -139,32 +135,30 @@ Only grant events are supported.
 
 Example:
 
-```yaml
-events:
-  - id: "001"
-    action: grant
-    targets:
-      servers:
-        - vps-01
-      tags: []
-    source_ip: "203.0.113.25"
-    protocol: tcp
-    ports:
-      - 22
-    duration: 2h
+    events:
+      - id: "001"
+        action: grant
+        targets:
+          servers:
+            - vps-01
+          tags: []
+        source_ip: "203.0.113.25"
+        protocol: tcp
+        ports:
+          - 22
+        duration: 2h
 
-  - id: "002"
-    action: grant
-    targets:
-      servers: []
-      tags:
-        - staging
-    source_ip: "198.51.100.40"
-    protocol: tcp
-    ports:
-      - 443
-    duration: 30m
-```
+      - id: "002"
+        action: grant
+        targets:
+          servers: []
+          tags:
+            - staging
+        source_ip: "198.51.100.40"
+        protocol: tcp
+        ports:
+          - 443
+        duration: 30m
 
 ### 5.1 Event Identifiers
 
@@ -220,9 +214,9 @@ A server added to a tag after an event has been accepted must not automatically 
 
 Disabled servers must not receive new grants, including grants targeting their tags.
 
-## 6. Installation Modes
+## 6. Firewall Installation Modes
 
-The installer must offer two explicit firewall installation modes.
+The architecture defines two firewall installation modes. The current runtime implementation supports Preserve mode only.
 
 ### 6.1 Preserve Existing Firewall Policy
 
@@ -230,23 +224,25 @@ This mode preserves the existing administrator firewall policy.
 
 GitGate:
 
-- Detects the active firewall manager.
-- Integrates automatically.
-- Creates and manages its own temporary access rules.
-- Does not modify existing administrator rules.
+- Uses the configured firewall backend.
+- Validates the expected GitGate firewall infrastructure.
+- Manages its own temporary access rules.
+- Does not intentionally modify unrelated administrator rules.
 - Does not guarantee that other permanently allowed inbound ports are closed.
 
 This mode is intended for servers where the administrator wants to retain the existing firewall policy.
 
 ### 6.2 Secure Firewall Policy
 
-This mode establishes a controlled inbound default-deny policy.
+This is a planned installation mode and is not currently supported by the runtime.
+
+The intended behavior is to establish a controlled inbound default-deny policy.
 
 During installation, the administrator explicitly selects permanent inbound ports that must remain accessible.
 
-All other inbound access is permitted only through valid GitHub grants with exact source IP restrictions and expiration times.
+All other inbound access is intended to be permitted only through valid GitHub grants with exact source IP restrictions and expiration times.
 
-The installer must:
+The future installer must:
 
 1. Inspect the existing effective firewall policy.
 2. Identify conflicting inbound allow rules.
@@ -257,36 +253,43 @@ The installer must:
 7. Verify the effective result.
 8. Roll back if the required policy cannot be established.
 
-The installer must not report successful Secure mode installation if Group Policy, another firewall manager or an unsupported configuration prevents enforcement.
+The installer must not report successful Secure mode installation if another firewall manager, operating-system policy or unsupported configuration prevents enforcement.
 
 ## 7. Local Server Configuration
 
 The local configuration is stored on the server and is not committed to the GitHub repository.
 
+A complete example is provided in the repository as `config.example.yaml`.
+
 Example:
 
-```yaml
-server:
-  id: "550e8400-e29b-41d4-a716-446655440000"
+    server:
+      id: "550e8400-e29b-41d4-a716-446655440000"
 
-github:
-  repository: "organization/gitgate-control"
-  branch: "main"
-  poll_interval: 30s
+    github:
+      repository: "organization/gitgate-control"
+      branch: "main"
+      poll_interval: 30s
 
-access:
-  global_max_ttl: 24h
+    access:
+      global_max_ttl: 24h
 
-firewall:
-  mode: secure
-  permanent_allowed_ports:
-    - protocol: tcp
-      port: 22
-    - protocol: tcp
-      port: 443
-```
+    firewall:
+      mode: preserve
+      backend: nftables
 
-The example illustrates the logical configuration. Platform-specific implementations may require additional settings.
+    state:
+      path: "/var/lib/gitgate/state.jsonl"
+
+The example uses native nftables. On another Linux installation, `firewall.backend` must match the backend detected and prepared for that server.
+
+Supported Linux backend values:
+
+- `nftables`
+- `iptables`
+- `iptables-nft`
+
+The configuration loader rejects unknown YAML fields and validates the decoded configuration.
 
 ### 7.1 Server ID
 
@@ -325,28 +328,51 @@ The global maximum TTL is a local security limit.
 
 No GitHub policy or event can increase it.
 
+The configured value must be greater than zero.
+
 ### 7.5 Firewall Mode
 
-Supported values:
+The configuration currently accepts the values:
 
 - `preserve`
 - `secure`
 
-The configured mode must reflect the mode successfully installed and verified.
+However, the current application runtime supports only `preserve`.
+
+Selecting `secure` does not enable Secure mode. The application entry point rejects unsupported runtime modes.
+
+Secure mode requires a future installer, policy migration, verification and restoration implementation.
 
 Changing modes after installation requires an explicit administrative operation. It must not happen as an automatic side effect of ordinary configuration polling.
 
-### 7.6 Permanent Allowed Ports
+### 7.6 Linux Firewall Backend
 
-This setting applies to Secure mode.
+Linux requires an explicit `firewall.backend` selection.
 
-Each entry specifies a protocol and destination port.
+Supported values:
 
-The installer must validate the entries and verify that the resulting effective firewall policy permits the intended permanent access.
+- `nftables`
+- `iptables`
+- `iptables-nft`
 
-The list must not contain wildcard ports or unrestricted source addresses.
+The configured value must match the backend prepared on the server.
 
-Administrative connectivity required for installation and recovery must be considered separately and explicitly.
+The running application uses the configured selection and validates the corresponding backend infrastructure. It does not automatically switch to another backend.
+
+Windows does not require this setting.
+
+### 7.7 Permanent Allowed Ports
+
+The configuration loader supports a list of permanent allowed ports.
+
+Each entry specifies:
+
+- Protocol: `tcp` or `udp`.
+- Destination port: 1–65535.
+
+Duplicate entries and unsupported protocols are rejected.
+
+Permanent allowed ports are intended for Secure mode and are not currently applied by the runtime.
 
 ## 8. Firewall Configuration Backup and Restoration
 
@@ -395,6 +421,8 @@ GitGateHealth must never modify or recreate firewall backups.
 
 Uninstallation must preserve the backup until restoration has been completed or an administrator has explicitly chosen to retain the current firewall configuration.
 
+These backup and restoration requirements apply to the planned Secure mode. They are not currently implemented.
+
 ## 9. Local Persistent State
 
 GitGate maintains local persistent state independently of GitHub.
@@ -415,24 +443,29 @@ The local ledger is authoritative for accepted grants.
 
 It must not be deleted or reset during ordinary upgrades or service recovery.
 
+The configured `state.path` identifies the local JSONL state file.
+
 ## 10. Configuration Validation
 
-GitGate must validate configuration before applying any changes.
+GitGate validates local configuration before starting normal application processing.
 
 Validation includes:
 
 - YAML syntax and structure.
 - Required fields.
-- UUID format and uniqueness.
-- Server status.
-- Event ID sequence.
-- Source IP validity.
-- Protocol validity.
-- Port ranges.
-- Duration limits.
-- Target resolution.
+- UUIDv4 format.
+- Control repository format.
+- GitHub branch.
+- Polling interval.
+- Global maximum TTL.
 - Firewall mode.
+- Linux firewall backend selection.
 - Permanent allowed port definitions.
+- State file path.
+
+Unknown YAML fields and multiple YAML documents are rejected.
+
+Inventory and access event validation are performed separately when processing repository data.
 
 Invalid configuration must not result in unrestricted access or an unintended firewall policy.
 
@@ -440,22 +473,24 @@ A configuration update must be processed consistently using one Git commit SHA.
 
 ## 11. Server Registration
 
-Server registration is performed by the installer during initial setup or by an authorized deployment process.
+Server registration is intended to be performed by the installer during initial setup or by an authorized deployment process.
 
 Each organization uses one private control repository for all its GitGate servers.
 
 Registration requires a GitHub Fine-grained Personal Access Token (PAT) with access restricted to that repository.
 
+The installer and automated registration workflow are not yet implemented.
+
 ### 11.1 Manual Registration
 
-During interactive installation, the administrator must:
+The planned interactive installation process must:
 
 1. Enter the exact URL of the private control repository.
-2. Allow the installer to validate the repository address.
-3. Allow the installer to open the GitHub token creation page in a browser, with the token name and available settings prefilled where supported.
+2. Validate the repository address.
+3. Open the GitHub token creation page in a browser, with the token name and available settings prefilled where supported.
 4. Select the intended private repository and verify the requested permissions.
 5. Generate the token on GitHub.
-6. Paste the token into the installer through a hidden input field.
+6. Accept the token through a hidden input field.
 
 The installer must validate the token and verify that it can access and modify the intended repository.
 
@@ -471,7 +506,7 @@ The Ansible installation process must perform the same registration and validati
 
 ### 11.3 Registration Token
 
-GitGate 1.0 uses one Fine-grained PAT for registration and subsequent service operation.
+GitGate 1.0 is designed to use one Fine-grained PAT for registration and subsequent service operation.
 
 Required permissions:
 
@@ -486,7 +521,7 @@ Although the token technically has write permission, the running GitGate service
 
 ### 11.4 Inventory Registration
 
-The registration process must:
+The planned registration process must:
 
 1. Generate a UUIDv4 if the server does not already have an ID.
 2. Preserve an existing ID during redeployment.
