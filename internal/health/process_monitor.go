@@ -5,7 +5,8 @@ import (
 	"time"
 )
 
-// CheckGitGate checks the heartbeat and the existence of its recorded process.
+// CheckGitGate checks heartbeat freshness, process existence,
+// and the identity of the process recorded in the heartbeat.
 func CheckGitGate(
 	statePath string,
 	now time.Time,
@@ -19,15 +20,6 @@ func CheckGitGate(
 		}, fmt.Errorf("read GitGate heartbeat: %w", err)
 	}
 
-	processExists, err := ProcessExists(heartbeat.PID)
-	if err != nil {
-		return Report{
-			State:     StateUnhealthy,
-			Heartbeat: heartbeat,
-			Reason:    fmt.Sprintf("process check failed: %v", err),
-		}, fmt.Errorf("check GitGate process: %w", err)
-	}
-
 	report, err := AssessHeartbeat(heartbeat, now, maxAge)
 	if err != nil {
 		return Report{
@@ -35,6 +27,14 @@ func CheckGitGate(
 			Heartbeat: heartbeat,
 			Reason:    err.Error(),
 		}, fmt.Errorf("assess GitGate heartbeat: %w", err)
+	}
+
+	processExists, err := ProcessExists(heartbeat.PID)
+	if err != nil {
+		report.State = StateUnhealthy
+		report.Reason = fmt.Sprintf("process check failed: %v", err)
+
+		return report, fmt.Errorf("check GitGate process: %w", err)
 	}
 
 	report.ProcessChecked = true
@@ -49,8 +49,33 @@ func CheckGitGate(
 		return report, nil
 	}
 
-	if report.State == StateUnhealthy {
-		report.Reason += "; the recorded PID exists, but process identity is not verified"
+	if heartbeat.ProcessIdentity == "" {
+		report.State = StateUnhealthy
+		report.Reason = "heartbeat does not contain a process identity"
+		return report, nil
+	}
+
+	currentIdentity, err := ProcessIdentity(heartbeat.PID)
+	if err != nil {
+		report.State = StateUnhealthy
+		report.Reason = fmt.Sprintf(
+			"cannot verify process identity: %v",
+			err,
+		)
+
+		return report, fmt.Errorf("verify GitGate process identity: %w", err)
+	}
+
+	report.ProcessIdentityChecked = true
+	report.ProcessIdentityMatches = currentIdentity == heartbeat.ProcessIdentity
+
+	if !report.ProcessIdentityMatches {
+		report.State = StateUnhealthy
+		report.Reason = fmt.Sprintf(
+			"process identity mismatch for PID %d",
+			heartbeat.PID,
+		)
+		return report, nil
 	}
 
 	return report, nil

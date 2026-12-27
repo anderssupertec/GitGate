@@ -12,8 +12,9 @@ import (
 
 // Heartbeat describes the last successfully completed GitGate polling cycle.
 type Heartbeat struct {
-	Timestamp time.Time `json:"timestamp"`
-	PID       int       `json:"pid"`
+	Timestamp       time.Time `json:"timestamp"`
+	PID             int       `json:"pid"`
+	ProcessIdentity string    `json:"process_identity,omitempty"`
 }
 
 // HeartbeatPath returns the heartbeat path associated with a state ledger.
@@ -22,21 +23,40 @@ func HeartbeatPath(statePath string) string {
 }
 
 // WriteHeartbeat persists the completion time of a successful polling cycle.
+// It does not verify process identity and is retained for compatibility.
 func WriteHeartbeat(statePath string, at time.Time, pid int) error {
+	return writeHeartbeat(statePath, Heartbeat{
+		Timestamp: at,
+		PID:       pid,
+	})
+}
+
+// WriteProcessHeartbeat persists a heartbeat with the current process identity.
+func WriteProcessHeartbeat(statePath string, at time.Time, pid int) error {
+	identity, err := ProcessIdentity(pid)
+	if err != nil {
+		return fmt.Errorf("get process identity: %w", err)
+	}
+
+	return writeHeartbeat(statePath, Heartbeat{
+		Timestamp:       at,
+		PID:             pid,
+		ProcessIdentity: identity,
+	})
+}
+
+func writeHeartbeat(statePath string, heartbeat Heartbeat) error {
 	if strings.TrimSpace(statePath) == "" {
 		return errors.New("state path is required")
 	}
-	if at.IsZero() {
+	if heartbeat.Timestamp.IsZero() {
 		return errors.New("heartbeat timestamp is required")
 	}
-	if pid <= 0 {
+	if heartbeat.PID <= 0 {
 		return errors.New("process ID must be greater than zero")
 	}
 
-	heartbeat := Heartbeat{
-		Timestamp: at.UTC(),
-		PID:       pid,
-	}
+	heartbeat.Timestamp = heartbeat.Timestamp.UTC()
 
 	data, err := json.Marshal(heartbeat)
 	if err != nil {

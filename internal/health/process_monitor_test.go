@@ -11,8 +11,12 @@ func TestCheckGitGateWithCurrentProcess(t *testing.T) {
 	statePath := filepath.Join(t.TempDir(), "state.jsonl")
 	now := time.Now().UTC()
 
-	if err := WriteHeartbeat(statePath, now, currentProcessID()); err != nil {
-		t.Fatalf("WriteHeartbeat() error = %v", err)
+	if err := WriteProcessHeartbeat(
+		statePath,
+		now,
+		currentProcessID(),
+	); err != nil {
+		t.Fatalf("WriteProcessHeartbeat() error = %v", err)
 	}
 
 	report, err := CheckGitGate(statePath, now, time.Minute)
@@ -24,12 +28,16 @@ func TestCheckGitGateWithCurrentProcess(t *testing.T) {
 		t.Errorf("State = %q, want %q", report.State, StateHealthy)
 	}
 
-	if !report.ProcessChecked {
-		t.Error("ProcessChecked = false, want true")
+	if !report.ProcessChecked || !report.ProcessExists {
+		t.Error("expected existing process to be reported")
 	}
 
-	if !report.ProcessExists {
-		t.Error("ProcessExists = false, want true")
+	if !report.ProcessIdentityChecked {
+		t.Error("ProcessIdentityChecked = false, want true")
+	}
+
+	if !report.ProcessIdentityMatches {
+		t.Error("ProcessIdentityMatches = false, want true")
 	}
 }
 
@@ -37,8 +45,12 @@ func TestCheckGitGateWithMissingProcess(t *testing.T) {
 	statePath := filepath.Join(t.TempDir(), "state.jsonl")
 	now := time.Now().UTC()
 
-	if err := WriteHeartbeat(statePath, now, 2147483647); err != nil {
-		t.Fatalf("WriteHeartbeat() error = %v", err)
+	if err := writeHeartbeat(statePath, Heartbeat{
+		Timestamp:       now,
+		PID:             2147483647,
+		ProcessIdentity: "test:12345",
+	}); err != nil {
+		t.Fatalf("writeHeartbeat() error = %v", err)
 	}
 
 	report, err := CheckGitGate(statePath, now, time.Minute)
@@ -63,16 +75,54 @@ func TestCheckGitGateWithMissingProcess(t *testing.T) {
 	}
 }
 
+func TestCheckGitGateDetectsProcessIdentityMismatch(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "state.jsonl")
+	now := time.Now().UTC()
+
+	if err := writeHeartbeat(statePath, Heartbeat{
+		Timestamp:       now,
+		PID:             currentProcessID(),
+		ProcessIdentity: "incorrect-process-identity",
+	}); err != nil {
+		t.Fatalf("writeHeartbeat() error = %v", err)
+	}
+
+	report, err := CheckGitGate(statePath, now, time.Minute)
+	if err != nil {
+		t.Fatalf("CheckGitGate() error = %v", err)
+	}
+
+	if report.State != StateUnhealthy {
+		t.Errorf("State = %q, want %q", report.State, StateUnhealthy)
+	}
+
+	if !report.ProcessChecked || !report.ProcessExists {
+		t.Error("expected recorded PID to exist")
+	}
+
+	if !report.ProcessIdentityChecked {
+		t.Error("ProcessIdentityChecked = false, want true")
+	}
+
+	if report.ProcessIdentityMatches {
+		t.Error("ProcessIdentityMatches = true, want false")
+	}
+
+	if !strings.Contains(report.Reason, "identity mismatch") {
+		t.Errorf("Reason = %q, want identity mismatch explanation", report.Reason)
+	}
+}
+
 func TestCheckGitGateWithStaleHeartbeatAndExistingPID(t *testing.T) {
 	statePath := filepath.Join(t.TempDir(), "state.jsonl")
 	now := time.Now().UTC()
 
-	if err := WriteHeartbeat(
+	if err := WriteProcessHeartbeat(
 		statePath,
 		now.Add(-2*time.Minute),
 		currentProcessID(),
 	); err != nil {
-		t.Fatalf("WriteHeartbeat() error = %v", err)
+		t.Fatalf("WriteProcessHeartbeat() error = %v", err)
 	}
 
 	report, err := CheckGitGate(statePath, now, time.Minute)
@@ -88,8 +138,38 @@ func TestCheckGitGateWithStaleHeartbeatAndExistingPID(t *testing.T) {
 		t.Error("expected existing process to be reported")
 	}
 
-	if !strings.Contains(report.Reason, "identity is not verified") {
-		t.Errorf("Reason = %q, want identity warning", report.Reason)
+	if !report.ProcessIdentityChecked || !report.ProcessIdentityMatches {
+		t.Error("expected process identity to be verified")
+	}
+
+	if !strings.Contains(report.Reason, "heartbeat is stale") {
+		t.Errorf("Reason = %q, want stale heartbeat explanation", report.Reason)
+	}
+}
+
+func TestCheckGitGateWithMissingProcessIdentity(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "state.jsonl")
+	now := time.Now().UTC()
+
+	if err := WriteHeartbeat(
+		statePath,
+		now,
+		currentProcessID(),
+	); err != nil {
+		t.Fatalf("WriteHeartbeat() error = %v", err)
+	}
+
+	report, err := CheckGitGate(statePath, now, time.Minute)
+	if err != nil {
+		t.Fatalf("CheckGitGate() error = %v", err)
+	}
+
+	if report.State != StateUnhealthy {
+		t.Errorf("State = %q, want %q", report.State, StateUnhealthy)
+	}
+
+	if !strings.Contains(report.Reason, "does not contain a process identity") {
+		t.Errorf("Reason = %q, want missing identity explanation", report.Reason)
 	}
 }
 

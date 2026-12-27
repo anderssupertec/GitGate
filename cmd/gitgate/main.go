@@ -143,7 +143,7 @@ func runService(configPath string) error {
 			log.Printf("Polling error: %v", err)
 		},
 		func(completedAt time.Time) error {
-			if err := health.WriteHeartbeat(
+			if err := health.WriteProcessHeartbeat(
 				cfg.StatePath,
 				completedAt,
 				os.Getpid(),
