@@ -11,15 +11,17 @@ import (
 )
 
 const (
-	credentialTypeGeneric = 1
-	errorNotFound         = syscall.Errno(1168)
-	maxCredentialBlobSize = 2560
+	credentialTypeGeneric       = 1
+	credentialPersistLocalMachine = 2
+	errorNotFound               = syscall.Errno(1168)
+	maxCredentialBlobSize       = 2560
 )
 
 var (
-	advapi32      = syscall.NewLazyDLL("Advapi32.dll")
-	procCredReadW = advapi32.NewProc("CredReadW")
-	procCredFree  = advapi32.NewProc("CredFree")
+	advapi32        = syscall.NewLazyDLL("Advapi32.dll")
+	procCredReadW   = advapi32.NewProc("CredReadW")
+	procCredWriteW  = advapi32.NewProc("CredWriteW")
+	procCredFree    = advapi32.NewProc("CredFree")
 )
 
 type windowsCredential struct {
@@ -90,12 +92,71 @@ func ReadGitHubToken() (string, error) {
 
 	token := strings.TrimRight(string(utf16.Decode(units)), "\x00")
 
-	if strings.TrimSpace(token) == "" {
-		return "", fmt.Errorf("GitHub credential password is empty")
+	return validateGitHubToken(token, "Windows Credential Manager")
+}
+
+// WriteGitHubToken stores the token in Windows Credential Manager.
+func WriteGitHubToken(token string) error {
+	token = strings.TrimSpace(token)
+
+	if token == "" {
+		return fmt.Errorf("GitHub credential is empty")
 	}
 
 	if strings.ContainsRune(token, '\x00') {
-		return "", fmt.Errorf("GitHub credential password contains an invalid character")
+		return fmt.Errorf("GitHub credential contains an invalid character")
+	}
+
+	units := utf16.Encode([]rune(token))
+	blobSize := len(units) * 2
+
+	if blobSize == 0 || blobSize > maxCredentialBlobSize {
+		return fmt.Errorf(
+			"GitHub credential size %d exceeds the Windows Credential Manager limit",
+			blobSize,
+		)
+	}
+
+	target, err := syscall.UTF16PtrFromString(GitHubCredentialTarget)
+	if err != nil {
+		return fmt.Errorf("prepare credential target: %w", err)
+	}
+
+	userName, err := syscall.UTF16PtrFromString("GitGate")
+	if err != nil {
+		return fmt.Errorf("prepare credential username: %w", err)
+	}
+
+	credential := windowsCredential{
+		Type:               credentialTypeGeneric,
+		TargetName:         target,
+		CredentialBlobSize: uint32(blobSize),
+		CredentialBlob:     (*byte)(unsafe.Pointer(&units[0])),
+		Persist:            credentialPersistLocalMachine,
+		UserName:           userName,
+	}
+
+	result, _, callErr := procCredWriteW.Call(
+		uintptr(unsafe.Pointer(&credential)),
+		0,
+	)
+
+	if result == 0 {
+		return fmt.Errorf("write GitHub credential to Windows Credential Manager: %w", callErr)
+	}
+
+	return nil
+}
+
+func validateGitHubToken(token string, source string) (string, error) {
+	token = strings.TrimSpace(token)
+
+	if token == "" {
+		return "", fmt.Errorf("GitHub credential from %s is empty", source)
+	}
+
+	if strings.ContainsRune(token, '\x00') {
+		return "", fmt.Errorf("GitHub credential from %s contains an invalid character", source)
 	}
 
 	return token, nil
