@@ -145,6 +145,23 @@ func newFirewallBackend(
 		return fw, nil
 
 	case "linux":
+		detection, err := firewall.DetectLinuxFirewall(
+			context.Background(),
+		)
+		if err != nil {
+			return nil, fmt.Errorf(
+				"detect Linux firewall: %w",
+				err,
+			)
+		}
+
+		if err := firewall.ValidateLinuxUFWBackend(detection); err != nil {
+			return nil, fmt.Errorf(
+				"validate Linux firewall: %w",
+				err,
+			)
+		}
+
 		ownershipPath := cfg.StatePath + ".ufw-ownership.jsonl"
 
 		fw, err := firewall.NewUFWManagedFirewall(ownershipPath)
