@@ -18,10 +18,12 @@ const (
 
 // Report describes the result of a health assessment.
 type Report struct {
-	State     State
-	Heartbeat Heartbeat
-	Age       time.Duration
-	Reason    string
+	State          State
+	Heartbeat      Heartbeat
+	Age            time.Duration
+	ProcessChecked bool
+	ProcessExists  bool
+	Reason         string
 }
 
 // AssessHeartbeat evaluates whether the last successful polling cycle
