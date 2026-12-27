@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"time"
 
 	"github.com/anderssupertec/GitGate/internal/app"
@@ -17,6 +18,10 @@ import (
 	"github.com/anderssupertec/GitGate/internal/github"
 	"github.com/anderssupertec/GitGate/internal/state"
 )
+
+type firewallCloser interface {
+	Close() error
+}
 
 func main() {
 	if err := run(); err != nil {
@@ -66,15 +71,24 @@ func run() error {
 		return fmt.Errorf("initialize GitHub client: %w", err)
 	}
 
-	fw, err := firewall.NewWindowsFirewall()
+	fw, err := newFirewallBackend(cfg)
 	if err != nil {
-		return fmt.Errorf("initialize Windows Firewall: %w", err)
+		return fmt.Errorf("initialize firewall backend: %w", err)
+	}
+
+	if closer, ok := fw.(firewallCloser); ok {
+		defer func() {
+			if err := closer.Close(); err != nil {
+				log.Printf("Close firewall backend: %v", err)
+			}
+		}()
 	}
 
 	store, err := state.OpenJSONStore(cfg.StatePath)
 	if err != nil {
 		return fmt.Errorf("open state ledger: %w", err)
 	}
+
 	defer func() {
 		if err := store.Close(); err != nil {
 			log.Printf("Close state ledger: %v", err)
@@ -114,4 +128,41 @@ func run() error {
 	log.Printf("GitGate stopped")
 
 	return nil
+}
+
+func newFirewallBackend(
+	cfg config.Config,
+) (firewall.Firewall, error) {
+	switch runtime.GOOS {
+	case "windows":
+		fw, err := firewall.NewWindowsFirewall()
+		if err != nil {
+			return nil, err
+		}
+
+		log.Printf("Using Windows Defender Firewall backend")
+
+		return fw, nil
+
+	case "linux":
+		ownershipPath := cfg.StatePath + ".ufw-ownership.jsonl"
+
+		fw, err := firewall.NewUFWManagedFirewall(ownershipPath)
+		if err != nil {
+			return nil, err
+		}
+
+		log.Printf(
+			"Using managed UFW backend: ownership_registry=%s",
+			ownershipPath,
+		)
+
+		return fw, nil
+
+	default:
+		return nil, fmt.Errorf(
+			"unsupported operating system %q: GitGate firewall backend is available only on Windows and Linux",
+			runtime.GOOS,
+		)
+	}
 }
