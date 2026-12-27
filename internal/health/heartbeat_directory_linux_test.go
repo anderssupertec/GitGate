@@ -5,9 +5,8 @@ package health
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
-
-	"golang.org/x/sys/unix"
 )
 
 func TestPrepareHeartbeatDirectoryForReaderGroup(t *testing.T) {
@@ -34,7 +33,7 @@ func TestPrepareHeartbeatDirectoryForReaderGroup(t *testing.T) {
 		t.Errorf("directory permissions = %04o, want %04o", got, want)
 	}
 
-	stat, ok := info.Sys().(*unix.Stat_t)
+	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
 		t.Fatal("directory ownership information is unavailable")
 	}
