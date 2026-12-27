@@ -8,13 +8,22 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/windows"
 )
 
 const (
 	heartbeatDirectoryReaderMask = "0x001200A9"
+
+	heartbeatObjectShareMode = windows.FILE_SHARE_READ |
+		windows.FILE_SHARE_WRITE |
+		windows.FILE_SHARE_DELETE
+
+	heartbeatObjectOpenFlags = windows.FILE_FLAG_OPEN_REPARSE_POINT
 )
+
+var reOpenFileProc = syscall.NewLazyDLL("kernel32.dll").NewProc("ReOpenFile")
 
 func currentHeartbeatWriterSID() (*windows.SID, error) {
 	token := windows.GetCurrentProcessToken()
@@ -98,7 +107,10 @@ func heartbeatDirectorySecurityDescriptor(
 
 	descriptor, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
-		return nil, fmt.Errorf("build heartbeat directory security descriptor: %w", err)
+		return nil, fmt.Errorf(
+			"build heartbeat directory security descriptor: %w",
+			err,
+		)
 	}
 
 	return descriptor, nil
@@ -121,53 +133,59 @@ func heartbeatFileSecurityDescriptor(
 
 	descriptor, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
-		return nil, fmt.Errorf("build heartbeat file security descriptor: %w", err)
+		return nil, fmt.Errorf(
+			"build heartbeat file security descriptor: %w",
+			err,
+		)
 	}
 
 	return descriptor, nil
 }
 
-func setHeartbeatDirectoryACL(
-	directory string,
-	writerSID *windows.SID,
-	readerSID *windows.SID,
-) error {
-	descriptor, err := heartbeatDirectorySecurityDescriptor(
-		writerSID,
-		readerSID,
-	)
-	if err != nil {
-		return err
-	}
-
+func heartbeatDACLFromDescriptor(
+	descriptor *windows.SECURITY_DESCRIPTOR,
+) (*windows.ACL, error) {
 	dacl, _, err := descriptor.DACL()
 	if err != nil {
-		return fmt.Errorf("extract heartbeat directory DACL: %w", err)
+		return nil, fmt.Errorf("extract heartbeat DACL: %w", err)
 	}
 
-	err = windows.SetNamedSecurityInfo(
-		directory,
-		windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|
-			windows.PROTECTED_DACL_SECURITY_INFORMATION,
-		nil,
-		nil,
-		dacl,
-		nil,
-	)
-	if err != nil {
-		return fmt.Errorf("set heartbeat directory DACL: %w", err)
+	return dacl, nil
+}
+
+func verifyHeartbeatHandleType(
+	handle windows.Handle,
+	wantDirectory bool,
+) error {
+	var info windows.ByHandleFileInformation
+
+	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
+		return fmt.Errorf("inspect heartbeat object handle: %w", err)
+	}
+
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return errors.New("heartbeat object must not be a reparse point")
+	}
+
+	isDirectory := info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0
+
+	if isDirectory != wantDirectory {
+		if wantDirectory {
+			return errors.New("heartbeat path is not a directory")
+		}
+
+		return errors.New("heartbeat path is not a regular file")
 	}
 
 	return nil
 }
 
-func verifyHeartbeatObjectOwner(
-	path string,
+func verifyHeartbeatHandleOwner(
+	handle windows.Handle,
 	writerSID *windows.SID,
 ) error {
-	descriptor, err := windows.GetNamedSecurityInfo(
-		path,
+	descriptor, err := windows.GetSecurityInfo(
+		handle,
 		windows.SE_FILE_OBJECT,
 		windows.OWNER_SECURITY_INFORMATION,
 	)
@@ -189,11 +207,129 @@ func verifyHeartbeatObjectOwner(
 	return nil
 }
 
+func setHeartbeatHandleDACL(
+	handle windows.Handle,
+	descriptor *windows.SECURITY_DESCRIPTOR,
+) error {
+	dacl, err := heartbeatDACLFromDescriptor(descriptor)
+	if err != nil {
+		return err
+	}
+
+	if err := windows.SetSecurityInfo(
+		handle,
+		windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|
+			windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		nil,
+		nil,
+		dacl,
+		nil,
+	); err != nil {
+		return fmt.Errorf("set heartbeat object DACL: %w", err)
+	}
+
+	return nil
+}
+
+func openHeartbeatDirectory(
+	directory string,
+) (windows.Handle, error) {
+	path, err := windows.UTF16PtrFromString(directory)
+	if err != nil {
+		return 0, fmt.Errorf("convert heartbeat directory path: %w", err)
+	}
+
+	handle, err := windows.CreateFile(
+		path,
+		windows.READ_CONTROL|
+			windows.WRITE_DAC|
+			windows.FILE_READ_ATTRIBUTES,
+		heartbeatObjectShareMode,
+		nil,
+		windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|
+			heartbeatObjectOpenFlags,
+		0,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("open heartbeat directory handle: %w", err)
+	}
+
+	return handle, nil
+}
+
+func openHeartbeatFile(
+	heartbeatPath string,
+) (windows.Handle, error) {
+	path, err := windows.UTF16PtrFromString(heartbeatPath)
+	if err != nil {
+		return 0, fmt.Errorf("convert heartbeat file path: %w", err)
+	}
+
+	handle, err := windows.CreateFile(
+		path,
+		windows.READ_CONTROL|
+			windows.WRITE_DAC|
+			windows.FILE_READ_ATTRIBUTES,
+		heartbeatObjectShareMode,
+		nil,
+		windows.OPEN_EXISTING,
+		heartbeatObjectOpenFlags,
+		0,
+	)
+	if err != nil {
+		return 0, err
+	}
+
+	return handle, nil
+}
+
+func setHeartbeatDirectoryACL(
+	directory string,
+	writerSID *windows.SID,
+	readerSID *windows.SID,
+) error {
+	descriptor, err := heartbeatDirectorySecurityDescriptor(
+		writerSID,
+		readerSID,
+	)
+	if err != nil {
+		return err
+	}
+
+	handle, err := openHeartbeatDirectory(directory)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(handle)
+
+	if err := verifyHeartbeatHandleType(handle, true); err != nil {
+		return err
+	}
+
+	if err := verifyHeartbeatHandleOwner(handle, writerSID); err != nil {
+		return fmt.Errorf(
+			"verify heartbeat directory ownership: %w",
+			err,
+		)
+	}
+
+	if err := setHeartbeatHandleDACL(handle, descriptor); err != nil {
+		return fmt.Errorf("secure heartbeat directory: %w", err)
+	}
+
+	return nil
+}
+
 // PrepareHeartbeatDirectoryForReaderSID secures a dedicated Windows
 // heartbeat directory and an existing heartbeat file.
 //
 // The heartbeat file must be a direct child of the directory.
 // Parent directory ACLs are never changed.
+//
+// Object type, reparse-point status, owner verification, and DACL
+// modification are performed through the same handle.
 func PrepareHeartbeatDirectoryForReaderSID(
 	directory string,
 	heartbeatPath string,
@@ -211,7 +347,9 @@ func PrepareHeartbeatDirectoryForReaderSID(
 	heartbeatPath = filepath.Clean(heartbeatPath)
 
 	if !filepath.IsAbs(directory) || !filepath.IsAbs(heartbeatPath) {
-		return errors.New("heartbeat directory and file paths must be absolute")
+		return errors.New(
+			"heartbeat directory and file paths must be absolute",
+		)
 	}
 
 	if !equalWindowsPath(filepath.Dir(heartbeatPath), directory) {
@@ -235,57 +373,45 @@ func PrepareHeartbeatDirectoryForReaderSID(
 		return fmt.Errorf("create heartbeat directory: %w", err)
 	}
 
-	info, err := os.Lstat(directory)
-	if err != nil {
-		return fmt.Errorf("inspect heartbeat directory: %w", err)
-	}
-
-	if info.Mode()&os.ModeSymlink != 0 {
-		return errors.New("heartbeat directory must not be a symbolic link")
-	}
-
-	if !info.IsDir() {
-		return errors.New("heartbeat path is not a directory")
-	}
-
-	if err := verifyHeartbeatObjectOwner(directory, writerSID); err != nil {
-		return fmt.Errorf("verify heartbeat directory ownership: %w", err)
-	}
-
-	if err := setHeartbeatDirectoryACL(directory, writerSID, reader); err != nil {
+	if err := setHeartbeatDirectoryACL(
+		directory,
+		writerSID,
+		reader,
+	); err != nil {
 		return err
 	}
 
-	if _, err := os.Lstat(heartbeatPath); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+	fileHandle, err := openHeartbeatFile(heartbeatPath)
+	if err != nil {
+		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) ||
+			errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
 			return nil
 		}
 
-		return fmt.Errorf("inspect existing heartbeat file: %w", err)
+		return fmt.Errorf("open existing heartbeat file: %w", err)
+	}
+	defer windows.CloseHandle(fileHandle)
+
+	if err := verifyHeartbeatHandleType(fileHandle, false); err != nil {
+		return err
 	}
 
-	fileInfo, err := os.Lstat(heartbeatPath)
-	if err != nil {
-		return fmt.Errorf("inspect existing heartbeat file: %w", err)
-	}
-
-	if fileInfo.Mode()&os.ModeSymlink != 0 || !fileInfo.Mode().IsRegular() {
-		return errors.New(
-			"existing heartbeat path must be a regular file, not a link or special file",
+	if err := verifyHeartbeatHandleOwner(fileHandle, writerSID); err != nil {
+		return fmt.Errorf(
+			"verify existing heartbeat ownership: %w",
+			err,
 		)
 	}
 
-	if err := verifyHeartbeatObjectOwner(heartbeatPath, writerSID); err != nil {
-		return fmt.Errorf("verify existing heartbeat ownership: %w", err)
-	}
-
-	file, err := os.OpenFile(heartbeatPath, os.O_RDWR, 0)
+	descriptor, err := heartbeatFileSecurityDescriptor(
+		writerSID,
+		reader,
+	)
 	if err != nil {
-		return fmt.Errorf("open existing heartbeat file for ACL update: %w", err)
+		return err
 	}
-	defer file.Close()
 
-	if err := setHeartbeatFilePermissionsForReaderSID(file, readerSID); err != nil {
+	if err := setHeartbeatHandleDACL(fileHandle, descriptor); err != nil {
 		return fmt.Errorf("secure existing heartbeat file: %w", err)
 	}
 
@@ -299,8 +425,44 @@ func equalWindowsPath(first, second string) bool {
 	return first == second || strings.EqualFold(first, second)
 }
 
+// reopenHeartbeatFileHandle obtains additional security rights for the
+// same underlying file object. It does not resolve the file name again.
+func reopenHeartbeatFileHandle(file *os.File) (windows.Handle, error) {
+	if file == nil {
+		return 0, errors.New("heartbeat file is required")
+	}
+
+	if err := reOpenFileProc.Find(); err != nil {
+		return 0, fmt.Errorf("resolve ReOpenFile: %w", err)
+	}
+
+	handle, _, callErr := reOpenFileProc.Call(
+		file.Fd(),
+		uintptr(
+			windows.READ_CONTROL|
+				windows.WRITE_DAC|
+				windows.FILE_READ_ATTRIBUTES,
+		),
+		uintptr(heartbeatObjectShareMode),
+		uintptr(heartbeatObjectOpenFlags),
+	)
+
+	if handle == ^uintptr(0) {
+		if callErr == syscall.Errno(0) {
+			callErr = windows.GetLastError()
+		}
+
+		return 0, fmt.Errorf("ReOpenFile failed: %w", callErr)
+	}
+
+	return windows.Handle(handle), nil
+}
+
 // setHeartbeatFilePermissionsForReaderSID applies a protected read-only
 // reader DACL to a heartbeat file.
+//
+// ReOpenFile obtains the additional security rights for the same underlying
+// file object instead of resolving the file name a second time.
 func setHeartbeatFilePermissionsForReaderSID(
 	file *os.File,
 	readerSID string,
@@ -324,44 +486,28 @@ func setHeartbeatFilePermissionsForReaderSID(
 		return err
 	}
 
-	dacl, _, err := descriptor.DACL()
+	handle, err := reopenHeartbeatFileHandle(file)
 	if err != nil {
-		return fmt.Errorf("extract heartbeat file DACL: %w", err)
-	}
-
-	path, err := windows.UTF16PtrFromString(file.Name())
-	if err != nil {
-		return fmt.Errorf("convert heartbeat file path: %w", err)
-	}
-
-	handle, err := windows.CreateFile(
-		path,
-		windows.READ_CONTROL|windows.WRITE_DAC,
-		windows.FILE_SHARE_READ|
-			windows.FILE_SHARE_WRITE|
-			windows.FILE_SHARE_DELETE,
-		nil,
-		windows.OPEN_EXISTING,
-		windows.FILE_ATTRIBUTE_NORMAL,
-		0,
-	)
-	if err != nil {
-		return fmt.Errorf("open heartbeat file for DACL update: %w", err)
+		return fmt.Errorf(
+			"reopen temporary heartbeat handle for DACL update: %w",
+			err,
+		)
 	}
 	defer windows.CloseHandle(handle)
 
-	err = windows.SetSecurityInfo(
-		handle,
-		windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|
-			windows.PROTECTED_DACL_SECURITY_INFORMATION,
-		nil,
-		nil,
-		dacl,
-		nil,
-	)
-	if err != nil {
-		return fmt.Errorf("set heartbeat file DACL: %w", err)
+	if err := verifyHeartbeatHandleType(handle, false); err != nil {
+		return err
+	}
+
+	if err := verifyHeartbeatHandleOwner(handle, writerSID); err != nil {
+		return fmt.Errorf(
+			"verify temporary heartbeat ownership: %w",
+			err,
+		)
+	}
+
+	if err := setHeartbeatHandleDACL(handle, descriptor); err != nil {
+		return fmt.Errorf("secure temporary heartbeat file: %w", err)
 	}
 
 	return nil

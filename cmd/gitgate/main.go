@@ -177,20 +177,19 @@ func runService(configPath string) error {
 			}
 
 			heartbeatPath = filepath.Clean(heartbeatPath)
-			heartbeatDirectory := filepath.Dir(heartbeatPath)
-
-			if strings.EqualFold(
-				stateDirectory,
-				heartbeatDirectory,
-			) {
-				return fmt.Errorf(
-					"health.heartbeat_path must use a dedicated directory " +
-						"when health.reader_sid is configured",
-				)
-			}
 		}
 
 		heartbeatDirectory := filepath.Dir(heartbeatPath)
+
+		if err := validateHeartbeatDirectoryIsolation(
+			stateDirectory,
+			heartbeatDirectory,
+		); err != nil {
+			return fmt.Errorf(
+				"invalid health heartbeat directory: %w",
+				err,
+			)
+		}
 
 		if err := health.PrepareHeartbeatDirectoryForReaderSID(
 			heartbeatDirectory,
@@ -283,6 +282,55 @@ func runService(configPath string) error {
 	}
 
 	log.Printf("GitGate stopped")
+
+	return nil
+}
+
+func validateHeartbeatDirectoryIsolation(
+	stateDirectory string,
+	heartbeatDirectory string,
+) error {
+	if stateDirectory == "" || heartbeatDirectory == "" {
+		return fmt.Errorf(
+			"state and heartbeat directories must not be empty",
+		)
+	}
+
+	stateDirectory = filepath.Clean(stateDirectory)
+	heartbeatDirectory = filepath.Clean(heartbeatDirectory)
+
+	if !filepath.IsAbs(stateDirectory) ||
+		!filepath.IsAbs(heartbeatDirectory) {
+		return fmt.Errorf(
+			"state and heartbeat directories must be absolute paths",
+		)
+	}
+
+	if strings.EqualFold(stateDirectory, heartbeatDirectory) {
+		return fmt.Errorf(
+			"heartbeat directory must not be the state ledger directory",
+		)
+	}
+
+	relativeStatePath, err := filepath.Rel(
+		heartbeatDirectory,
+		stateDirectory,
+	)
+	if err != nil {
+		// Different Windows volumes cannot contain one another.
+		return nil
+	}
+
+	if relativeStatePath == "." ||
+		(relativeStatePath != ".." &&
+			!strings.HasPrefix(
+				relativeStatePath,
+				".."+string(os.PathSeparator),
+			)) {
+		return fmt.Errorf(
+			"heartbeat directory must not be an ancestor of the state ledger directory",
+		)
+	}
 
 	return nil
 }
