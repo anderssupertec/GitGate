@@ -31,6 +31,7 @@ type yamlConfig struct {
 
 	Firewall struct {
 		Mode                  string `yaml:"mode"`
+		Backend               string `yaml:"backend"`
 		PermanentAllowedPorts []struct {
 			Protocol string `yaml:"protocol"`
 			Port     uint16 `yaml:"port"`
@@ -99,13 +100,14 @@ func LoadFrom(reader io.Reader) (Config, error) {
 	}
 
 	config := Config{
-		ServerID:     raw.Server.ID,
-		ControlRepo:  raw.GitHub.Repository,
-		Branch:       raw.GitHub.Branch,
-		FirewallMode: domain.FirewallMode(strings.TrimSpace(raw.Firewall.Mode)),
-		PollInterval: pollInterval,
-		GlobalMaxTTL: globalMaxTTL,
-		StatePath:    raw.State.Path,
+		ServerID:             raw.Server.ID,
+		ControlRepo:          raw.GitHub.Repository,
+		Branch:               raw.GitHub.Branch,
+		FirewallMode:         domain.FirewallMode(strings.TrimSpace(raw.Firewall.Mode)),
+		LinuxFirewallBackend: strings.TrimSpace(raw.Firewall.Backend),
+		PollInterval:         pollInterval,
+		GlobalMaxTTL:         globalMaxTTL,
+		StatePath:            raw.State.Path,
 	}
 
 	for _, entry := range raw.Firewall.PermanentAllowedPorts {

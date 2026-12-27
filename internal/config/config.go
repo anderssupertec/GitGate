@@ -9,6 +9,12 @@ import (
 	"github.com/anderssupertec/GitGate/internal/domain"
 )
 
+const (
+	LinuxFirewallBackendNFTables    = "nftables"
+	LinuxFirewallBackendIPTables    = "iptables"
+	LinuxFirewallBackendIPTablesNFT = "iptables-nft"
+)
+
 // PermanentAllowedPort describes a permanent inbound firewall permission.
 type PermanentAllowedPort struct {
 	Protocol domain.Protocol
@@ -22,6 +28,7 @@ type Config struct {
 	Branch      string
 
 	FirewallMode          domain.FirewallMode
+	LinuxFirewallBackend  string
 	PermanentAllowedPorts []PermanentAllowedPort
 
 	PollInterval time.Duration
@@ -51,6 +58,19 @@ func (c Config) Validate() error {
 	case domain.FirewallModePreserve, domain.FirewallModeSecure:
 	default:
 		return fmt.Errorf("unsupported firewall mode %q", c.FirewallMode)
+	}
+
+	switch c.LinuxFirewallBackend {
+	case "":
+		// Empty is permitted for configurations that do not use Linux.
+	case LinuxFirewallBackendNFTables,
+		LinuxFirewallBackendIPTables,
+		LinuxFirewallBackendIPTablesNFT:
+	default:
+		return fmt.Errorf(
+			"unsupported Linux firewall backend %q",
+			c.LinuxFirewallBackend,
+		)
 	}
 
 	if c.PollInterval <= 0 {

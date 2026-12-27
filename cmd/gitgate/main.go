@@ -23,6 +23,10 @@ type firewallCloser interface {
 	Close() error
 }
 
+type firewallValidator interface {
+	Validate(context.Context) error
+}
+
 func main() {
 	if err := run(); err != nil {
 		log.Printf("GitGate stopped: %v", err)
@@ -131,7 +135,7 @@ func run() error {
 }
 
 func newFirewallBackend(
-	_ config.Config,
+	cfg config.Config,
 ) (firewall.Firewall, error) {
 	switch runtime.GOOS {
 	case "windows":
@@ -145,28 +149,74 @@ func newFirewallBackend(
 		return fw, nil
 
 	case "linux":
-		detection, err := firewall.DetectLinuxFirewall(
-			context.Background(),
+		var (
+			fw      firewall.Firewall
+			manager firewall.LinuxFirewallManager
 		)
-		if err != nil {
+
+		switch cfg.LinuxFirewallBackend {
+		case config.LinuxFirewallBackendNFTables:
+			nftables, err := firewall.NewNFTablesFirewall()
+			if err != nil {
+				return nil, err
+			}
+
+			fw = nftables
+			log.Printf("Using configured native nftables backend")
+
+		case config.LinuxFirewallBackendIPTables:
+			manager = firewall.LinuxFirewallIPTables
+
+		case config.LinuxFirewallBackendIPTablesNFT:
+			manager = firewall.LinuxFirewallIPTablesNFT
+
+		case "":
 			return nil, fmt.Errorf(
-				"detect Linux packet-filtering backend: %w",
+				"firewall.backend must be configured on Linux; "+
+					"expected one of %q, %q or %q",
+				config.LinuxFirewallBackendNFTables,
+				config.LinuxFirewallBackendIPTables,
+				config.LinuxFirewallBackendIPTablesNFT,
+			)
+
+		default:
+			return nil, fmt.Errorf(
+				"unsupported configured Linux firewall backend %q",
+				cfg.LinuxFirewallBackend,
+			)
+		}
+
+		if manager != "" {
+			iptables, err := firewall.NewIPTablesFirewall(manager)
+			if err != nil {
+				return nil, err
+			}
+
+			fw = iptables
+
+			log.Printf(
+				"Using configured Linux firewall backend %q",
+				manager,
+			)
+		}
+
+		validator, ok := fw.(firewallValidator)
+		if !ok {
+			return nil, fmt.Errorf(
+				"configured Linux firewall backend %q does not support validation",
+				cfg.LinuxFirewallBackend,
+			)
+		}
+
+		if err := validator.Validate(context.Background()); err != nil {
+			return nil, fmt.Errorf(
+				"validate configured Linux firewall backend %q: %w",
+				cfg.LinuxFirewallBackend,
 				err,
 			)
 		}
 
-		if err := detection.Validate(); err != nil {
-			return nil, fmt.Errorf(
-				"validate Linux packet-filtering backend: %w",
-				err,
-			)
-		}
-
-		return nil, fmt.Errorf(
-			"Linux firewall backend for %q is not implemented yet; "+
-				"GitGate requires installation-time firewall preparation",
-			detection.Active[0],
-		)
+		return fw, nil
 
 	default:
 		return nil, fmt.Errorf(
