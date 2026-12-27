@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/anderssupertec/GitGate/internal/app"
@@ -133,6 +134,82 @@ func runService(configPath string) error {
 
 	heartbeatPath := cfg.EffectiveHeartbeatPath()
 
+	if cfg.HealthReaderSID != "" {
+		if runtime.GOOS != "windows" {
+			return fmt.Errorf(
+				"health.reader_sid is supported only on Windows",
+			)
+		}
+
+		stateDirectory, err := filepath.Abs(filepath.Dir(cfg.StatePath))
+		if err != nil {
+			return fmt.Errorf(
+				"resolve state ledger directory: %w",
+				err,
+			)
+		}
+
+		stateDirectory = filepath.Clean(stateDirectory)
+
+		if cfg.HealthHeartbeatPath == "" {
+			heartbeatDirectory, err := filepath.Abs(
+				cfg.StatePath + ".health",
+			)
+			if err != nil {
+				return fmt.Errorf(
+					"resolve dedicated health heartbeat directory: %w",
+					err,
+				)
+			}
+
+			heartbeatDirectory = filepath.Clean(heartbeatDirectory)
+			heartbeatPath = filepath.Join(
+				heartbeatDirectory,
+				"heartbeat.json",
+			)
+		} else {
+			heartbeatPath, err = filepath.Abs(heartbeatPath)
+			if err != nil {
+				return fmt.Errorf(
+					"resolve configured health heartbeat path: %w",
+					err,
+				)
+			}
+
+			heartbeatPath = filepath.Clean(heartbeatPath)
+			heartbeatDirectory := filepath.Dir(heartbeatPath)
+
+			if strings.EqualFold(
+				stateDirectory,
+				heartbeatDirectory,
+			) {
+				return fmt.Errorf(
+					"health.heartbeat_path must use a dedicated directory " +
+						"when health.reader_sid is configured",
+				)
+			}
+		}
+
+		heartbeatDirectory := filepath.Dir(heartbeatPath)
+
+		if err := health.PrepareHeartbeatDirectoryForReaderSID(
+			heartbeatDirectory,
+			heartbeatPath,
+			cfg.HealthReaderSID,
+		); err != nil {
+			return fmt.Errorf(
+				"prepare health heartbeat directory for reader SID: %w",
+				err,
+			)
+		}
+
+		log.Printf(
+			"Health heartbeat reader SID enabled: sid=%s directory=%s",
+			cfg.HealthReaderSID,
+			heartbeatDirectory,
+		)
+	}
+
 	if cfg.HealthReaderGID != nil {
 		if err := health.PrepareHeartbeatDirectoryForReaderGroup(
 			filepath.Dir(heartbeatPath),
@@ -171,6 +248,19 @@ func runService(configPath string) error {
 					completedAt,
 					os.Getpid(),
 					*cfg.HealthReaderGID,
+				); err != nil {
+					return fmt.Errorf("write health heartbeat: %w", err)
+				}
+
+				return nil
+			}
+
+			if cfg.HealthReaderSID != "" {
+				if err := health.WriteProcessHeartbeatAtWithReaderSID(
+					heartbeatPath,
+					completedAt,
+					os.Getpid(),
+					cfg.HealthReaderSID,
 				); err != nil {
 					return fmt.Errorf("write health heartbeat: %w", err)
 				}
