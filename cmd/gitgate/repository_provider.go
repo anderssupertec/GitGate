@@ -6,6 +6,7 @@ import (
 
 	"github.com/anderssupertec/GitGate/internal/config"
 	"github.com/anderssupertec/GitGate/internal/github"
+	"github.com/anderssupertec/GitGate/internal/gitlab"
 	"github.com/anderssupertec/GitGate/internal/repository"
 )
 
@@ -33,6 +34,18 @@ func newRepositoryReader(
 
 		return reader, nil
 
+	case config.RepositoryProviderGitLab:
+		reader, err := gitlab.NewHTTPClientFromCredentialForBranch(
+			cfg.EffectiveRepositoryURL(),
+			cfg.Branch,
+			httpClient,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("initialize GitLab repository provider: %w", err)
+		}
+
+		return reader, nil
+
 	default:
 		return nil, fmt.Errorf(
 			"repository provider %q is not implemented yet",
@@ -43,16 +56,18 @@ func newRepositoryReader(
 
 func validateRepositoryProvider(provider string) error {
 	switch provider {
-	case config.RepositoryProviderGitHub:
+	case config.RepositoryProviderGitHub,
+		config.RepositoryProviderGitLab:
 		return nil
-	case config.RepositoryProviderGitLab,
-		config.RepositoryProviderGitea,
+
+	case config.RepositoryProviderGitea,
 		config.RepositoryProviderForgejo,
 		config.RepositoryProviderBitbucket:
 		return fmt.Errorf(
 			"repository provider %q is not implemented yet",
 			provider,
 		)
+
 	default:
 		return fmt.Errorf("unsupported repository provider %q", provider)
 	}
