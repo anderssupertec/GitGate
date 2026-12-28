@@ -1,17 +1,23 @@
 ﻿# GitGate local configuration example.
 #
-# Repository provider:
-#   github    - implemented
-#   gitlab    - recognized, not implemented yet
-#   gitea     - recognized, not implemented yet
-#   forgejo   - recognized, not implemented yet
-#   bitbucket - recognized, not implemented yet
+# Supported repository providers:
+#   github    - GitHub
+#   gitlab    - GitLab, including Self-Managed
+#   gitea     - Gitea
+#   forgejo   - Forgejo
+#   bitbucket - Bitbucket Cloud
+#
+# Bitbucket Data Center is not supported.
 #
 # Linux firewall.backend must match the backend detected and prepared
 # during installation. Supported values:
 #   nftables
 #   iptables
 #   iptables-nft
+#
+# Linux supports Preserve and Secure firewall modes.
+# Windows currently supports Preserve mode only.
+# Windows Secure mode is under development.
 
 server:
   id: "550e8400-e29b-41d4-a716-446655440000"
@@ -30,6 +36,19 @@ firewall:
   mode: preserve
   backend: nftables
 
+  # Permanent inbound ports used by Linux Secure Mode.
+  # These ports remain accessible independently of temporary grants.
+  #
+  # Windows Secure Mode will use the same configuration.
+  #
+  # permanent_allowed_ports:
+  #   - protocol: tcp
+  #     port: 22
+  #   - protocol: tcp
+  #     port: 443
+  #   - protocol: udp
+  #     port: 51820
+
 state:
   path: "/var/lib/gitgate/state.jsonl"
 
@@ -47,9 +66,6 @@ state:
 #
 # Windows:
 #   heartbeat_path: 'C:\ProgramData\GitGate\Health\heartbeat.json'
-#
-# Windows access permissions will be configured through NTFS ACLs
-# in a separate implementation stage.
 #
 # health:
 #   heartbeat_path: "/run/gitgate-health/heartbeat.json"
