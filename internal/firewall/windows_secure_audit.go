@@ -34,6 +34,7 @@ type WindowsFirewallProfileAudit struct {
 	Name                    string `json:"name"`
 	Enabled                 bool   `json:"enabled"`
 	DefaultInboundAction    string `json:"default_inbound_action"`
+	AllowInboundRules       string `json:"allow_inbound_rules"`
 	AllowLocalFirewallRules string `json:"allow_local_firewall_rules"`
 	PolicyStoreSourceType   string `json:"policy_store_source_type"`
 }
@@ -42,6 +43,7 @@ type WindowsFirewallProfileAudit struct {
 type WindowsFirewallAllowRuleAudit struct {
 	Name                  string `json:"name"`
 	DisplayName           string `json:"display_name"`
+	Description           string `json:"description"`
 	PolicyStoreSourceType string `json:"policy_store_source_type"`
 	PolicyStoreSource     string `json:"policy_store_source"`
 }
@@ -135,6 +137,13 @@ func (a WindowsFirewallPolicyAudit) Validate() error {
 			)
 		}
 
+		if strings.TrimSpace(profile.AllowInboundRules) == "" {
+			return fmt.Errorf(
+				"Windows Firewall profile %q has no inbound rules setting",
+				profile.Name,
+			)
+		}
+
 		if strings.TrimSpace(profile.AllowLocalFirewallRules) == "" {
 			return fmt.Errorf(
 				"Windows Firewall profile %q has no local rule merge setting",
@@ -183,6 +192,21 @@ func (a WindowsFirewallPolicyAudit) ProfilesRejectLocalRules() []string {
 
 	for _, profile := range a.Profiles {
 		value := strings.ToLower(strings.TrimSpace(profile.AllowLocalFirewallRules))
+		if value == "false" || value == "0" || value == "no" {
+			profiles = append(profiles, profile.Name)
+		}
+	}
+
+	return profiles
+}
+
+// ProfilesRejectInboundRules reports profiles where inbound firewall rules
+// are disabled and therefore cannot permit GitGate-managed connections.
+func (a WindowsFirewallPolicyAudit) ProfilesRejectInboundRules() []string {
+	var profiles []string
+
+	for _, profile := range a.Profiles {
+		value := strings.ToLower(strings.TrimSpace(profile.AllowInboundRules))
 		if value == "false" || value == "0" || value == "no" {
 			profiles = append(profiles, profile.Name)
 		}
@@ -240,6 +264,7 @@ try {
                     name = [string]$_.Name
                     enabled = [bool]$_.Enabled
                     default_inbound_action = [string]$_.DefaultInboundAction
+                    allow_inbound_rules = [string]$_.AllowInboundRules
                     allow_local_firewall_rules = [string]$_.AllowLocalFirewallRules
                     policy_store_source_type = [string]$_.PolicyStoreSourceType
                 }
@@ -252,6 +277,7 @@ try {
                 [PSCustomObject]@{
                     name = [string]$_.Name
                     display_name = [string]$_.DisplayName
+                    description = [string]$_.Description
                     policy_store_source_type = [string]$_.PolicyStoreSourceType
                     policy_store_source = [string]$_.PolicyStoreSource
                 }

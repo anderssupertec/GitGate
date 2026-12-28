@@ -28,6 +28,7 @@ func validWindowsFirewallPolicyAuditJSON() []byte {
 				"name": "Domain",
 				"enabled": true,
 				"default_inbound_action": "Block",
+				"allow_inbound_rules": "True",
 				"allow_local_firewall_rules": "True",
 				"policy_store_source_type": "Local"
 			},
@@ -35,6 +36,7 @@ func validWindowsFirewallPolicyAuditJSON() []byte {
 				"name": "Private",
 				"enabled": true,
 				"default_inbound_action": "Block",
+				"allow_inbound_rules": "True",
 				"allow_local_firewall_rules": "True",
 				"policy_store_source_type": "Local"
 			},
@@ -42,6 +44,7 @@ func validWindowsFirewallPolicyAuditJSON() []byte {
 				"name": "Public",
 				"enabled": true,
 				"default_inbound_action": "Block",
+				"allow_inbound_rules": "True",
 				"allow_local_firewall_rules": "True",
 				"policy_store_source_type": "Local"
 			}
@@ -50,12 +53,14 @@ func validWindowsFirewallPolicyAuditJSON() []byte {
 			{
 				"name": "ExampleLocalRule",
 				"display_name": "Example local rule",
+				"description": "Example local rule description",
 				"policy_store_source_type": "Local",
 				"policy_store_source": "PersistentStore"
 			},
 			{
 				"name": "ExampleGPOAllowRule",
 				"display_name": "Example GPO rule",
+				"description": "Example GPO rule description",
 				"policy_store_source_type": "GroupPolicy",
 				"policy_store_source": "example.local\\Firewall Policy"
 			}
@@ -84,6 +89,13 @@ func TestWindowsFirewallPolicyAuditorAudit(t *testing.T) {
 
 	if len(audit.AllowRules) != 2 {
 		t.Fatalf("allow rules = %d, want 2", len(audit.AllowRules))
+	}
+
+	if audit.AllowRules[0].Description != "Example local rule description" {
+		t.Errorf(
+			"rule description = %q",
+			audit.AllowRules[0].Description,
+		)
 	}
 }
 
@@ -120,6 +132,21 @@ func TestWindowsFirewallPolicyAuditFindsProfilesRejectingLocalRules(t *testing.T
 	profiles := audit.ProfilesRejectLocalRules()
 	if len(profiles) != 1 || profiles[0] != "Private" {
 		t.Fatalf("ProfilesRejectLocalRules() = %v, want [Private]", profiles)
+	}
+}
+
+func TestWindowsFirewallPolicyAuditFindsProfilesRejectingInboundRules(t *testing.T) {
+	var audit WindowsFirewallPolicyAudit
+
+	if err := json.Unmarshal(validWindowsFirewallPolicyAuditJSON(), &audit); err != nil {
+		t.Fatalf("decode audit: %v", err)
+	}
+
+	audit.Profiles[2].AllowInboundRules = "False"
+
+	profiles := audit.ProfilesRejectInboundRules()
+	if len(profiles) != 1 || profiles[0] != "Public" {
+		t.Fatalf("ProfilesRejectInboundRules() = %v, want [Public]", profiles)
 	}
 }
 
@@ -165,6 +192,20 @@ func TestWindowsFirewallPolicyAuditRejectsAllowRuleWithoutSource(t *testing.T) {
 	}
 }
 
+func TestWindowsFirewallPolicyAuditRejectsProfileWithoutInboundRulesSetting(t *testing.T) {
+	var audit WindowsFirewallPolicyAudit
+
+	if err := json.Unmarshal(validWindowsFirewallPolicyAuditJSON(), &audit); err != nil {
+		t.Fatalf("decode audit: %v", err)
+	}
+
+	audit.Profiles[0].AllowInboundRules = ""
+
+	if err := audit.Validate(); err == nil {
+		t.Fatal("Validate() expected error for missing inbound rules setting")
+	}
+}
+
 func TestWindowsFirewallPolicyAuditorReturnsRunnerError(t *testing.T) {
 	expected := errors.New("simulated PowerShell error")
 	auditor := &WindowsFirewallPolicyAuditor{
@@ -207,8 +248,11 @@ func TestWindowsFirewallAuditScriptUsesActiveStore(t *testing.T) {
 		"-Direction Inbound",
 		"-Enabled True",
 		"-Action Allow",
+		"AllowInboundRules",
+		"AllowLocalFirewallRules",
 		"PolicyStoreSourceType",
 		"PolicyStoreSource",
+		"Description",
 		"ConvertTo-Json",
 	}
 
