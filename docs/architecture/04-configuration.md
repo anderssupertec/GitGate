@@ -29,7 +29,7 @@ The local persistent state is authoritative for grants already accepted by the s
 
 The running GitGate service reads repository data through the configured provider. Normal service operation must not modify repository contents.
 
-Server registration and repository modifications are administrative operations. The provider-independent installation and registration workflow is planned but is not yet implemented.
+Server registration and repository modifications are administrative operations. An initial interactive installation and registration workflow is implemented for Linux with the GitHub provider. The workflow uses separate bootstrap and runtime tokens. Installation for other providers and automated deployment workflows remain planned.
 
 ## 2. Repository Structure
 
@@ -333,7 +333,7 @@ Repository credentials must be stored securely using platform-appropriate mechan
 
 Credentials must not appear in logs, command-line arguments or diagnostic output.
 
-The current implementation uses the configured GitHub credential for repository access. The planned two-token installation model is described in Section 11.3 and is not yet implemented.
+The Linux initial installer provisions separate bootstrap and runtime GitHub tokens. The bootstrap token is used only during installation and is not persisted. The runtime token is stored locally and used by the running service. See Section 11.3 for the implemented workflow and its limitations.
 
 ### 7.3 Polling Interval
 
@@ -505,113 +505,94 @@ A configuration update must be processed consistently using one Git commit SHA.
 
 ## 11. Server Registration
 
-Server registration is intended to be performed by the installer during initial setup or by an authorized deployment process.
-
 Each organization uses one private control repository for all its GitGate servers.
 
-The registration workflow must be provider-independent at the application level. Provider-specific authentication, repository permissions and file update operations are handled by the selected Repository Provider.
+Server registration is implemented as part of the interactive Linux initial installer for the GitHub provider. The application-level repository abstraction remains provider-independent, but registration operations are currently implemented only by the GitHub provider.
 
-The installer and automated registration workflow are not yet implemented.
-
-The initial implementation will use the GitHub provider. Other providers will receive equivalent registration workflows when their provider implementations are added.
+The installer is Linux-only. Windows installation, provider implementations beyond GitHub and automated deployment workflows are not yet implemented.
 
 ### 11.1 Manual Registration
 
-The planned interactive installation process must:
+The implemented interactive installation workflow:
 
-1. Select the repository provider.
-2. Enter the exact URL of the private control repository.
-3. Validate the repository address.
-4. Open the provider's token creation page in a browser, with available settings prefilled where supported.
-5. Select the intended repository and verify the requested permissions.
-6. Generate the bootstrap token.
-7. Accept the token through a hidden input field.
-8. Validate the token and verify that it can perform the required registration operations.
+1. Accepts the private GitHub control repository (`owner/repository`) and branch.
+2. Uses the operating-system hostname as the server name.
+3. Requests a bootstrap token and a separate runtime token through hidden terminal input.
+4. Rejects identical bootstrap and runtime tokens.
+5. Validates bootstrap repository write access.
+6. Looks for an existing registration with the same server name.
+7. Reuses the existing server UUIDv4 when found, or generates a new UUIDv4.
+8. Registers the server and initializes the required control repository files.
+9. Verifies runtime repository read access.
+10. Stores the runtime credential and writes the initial local configuration.
 
-The installer must not continue registration if the token is invalid or has insufficient permissions.
-
-For the initial GitHub implementation, the installer will use a GitHub Fine-grained Personal Access Token (PAT) restricted to the intended control repository.
-
-Equivalent provider-specific instructions will be documented as additional providers are implemented.
+The installer does not open a token creation page or generate tokens. The administrator must create both GitHub fine-grained Personal Access Tokens in advance and restrict them to the intended control repository.
 
 ### 11.2 Ansible Registration
 
-For automated deployment, the repository URL and bootstrap token are supplied through Ansible variables protected by Ansible Vault.
+Ansible-based installation and registration are not implemented.
 
-The token must not be exposed in plaintext inventory files, logs or command-line arguments.
-
-The Ansible installation process must perform the same registration and validation steps as interactive installation without requiring manual interaction.
-
-The workflow must preserve an existing server ID during redeployment.
+A future automated deployment workflow may supply credentials through protected variables such as Ansible Vault. Tokens must not be exposed in plaintext inventory files, logs or command-line arguments.
 
 ### 11.3 Bootstrap and Runtime Tokens
 
-The target installation architecture uses two separate credentials with different responsibilities.
+The Linux initial installer uses two separate GitHub credentials with different responsibilities.
 
 **Bootstrap token**
 
-The bootstrap token is used by the installer or authorized registration process.
+The bootstrap token is used only by the installer. It must have repository Contents read/write access sufficient to inspect and update the control repository.
 
-It must have the permissions required to:
+The installer uses it to:
 
-- Validate access to the control repository.
-- Read the current repository configuration.
-- Register the server in the inventory.
-- Commit the registration changes.
+- Validate repository write access.
+- Read the existing server inventory.
+- Find an existing registration by server name.
+- Register a new server when necessary.
+- Create the required initial repository files.
 
-The bootstrap token is used during installation and registration. It must not be used by the running GitGate service.
+The bootstrap token is not written to the local credential store and is not used by the running GitGate service.
 
 **Runtime token**
 
-The runtime token is used by the GitGate service after installation.
+The runtime token is used by the running GitGate service for repository reads.
 
-It must have read-only access to the control repository and must not be able to modify repository contents.
+It should be a fine-grained token restricted to the intended control repository with Contents: Read permission and no write permissions.
 
-The runtime token is stored locally with appropriate operating-system permissions and is used for normal repository polling.
+The installer verifies that the runtime token can read and decode `inventory.yaml`. This API check proves read access only. It does not prove that the token lacks write permissions. The administrator is responsible for configuring the runtime token without write permissions.
 
-**Implementation status**
+After successful validation, the installer stores the runtime token using the platform credential implementation:
 
-The two-token workflow is the agreed target architecture but is not yet implemented.
+- Linux: `/etc/gitgate/github.token`, created with mode `0600`.
+- Windows: Windows Credential Manager is used by the credential implementation; the interactive installer itself is currently Linux-only.
 
-The current implementation still uses the configured GitHub credential for repository access. The installer, bootstrap-token provisioning and separate runtime-token provisioning remain future work.
+The running GitHub client loads the runtime credential from the platform credential store. The bootstrap token is not available to normal repository polling.
 
-The implementation must not describe the two-token workflow as operational until token creation, storage, validation, rotation and service usage are implemented and tested.
+**Implementation status and limitations**
+
+The two-token initial installation and runtime credential workflow is implemented for Linux with GitHub.
+
+Credential rotation, a Windows interactive installer, Ansible provisioning and installation support for other repository providers are not implemented. The installer also does not install the executable or configure a systemd service.
 
 ### 11.4 Inventory Registration
 
-The planned registration process must:
+The GitHub installer performs the following registration operations:
 
-1. Generate a UUIDv4 if the server does not already have an ID.
-2. Preserve an existing ID during redeployment.
-3. Read the current `inventory.yaml`.
-4. Add the server entry without modifying existing server entries.
-5. Commit the updated inventory to the configured repository.
-6. Verify successful registration.
-7. Complete local configuration and service installation.
+1. Reads the existing inventory.
+2. Searches for an existing server registration with the local hostname.
+3. Reuses the registered UUIDv4 when a matching server is found.
+4. Generates a new UUIDv4 when no matching registration exists.
+5. Adds the server entry without intentionally replacing other server entries.
+6. Creates the required initial access file when missing.
 
-Registration must be idempotent: repeating it must not create duplicate server identities.
+The registration operation uses the repository's current file revision when updating existing content. Re-running installation for the same server name is designed to reuse its existing identity.
 
 ### 11.5 Concurrent Registration
 
-Multiple servers may be registered simultaneously in the same control repository.
-
 Repository updates must use the provider's concurrency mechanism to prevent overwriting concurrent changes.
 
-For Git-based providers, this normally means using the current file or commit revision when updating repository content. The GitHub implementation uses the current file SHA.
+The GitHub implementation uses the current file SHA when updating repository content. A conflicting update is reported as an error; the installer must not silently overwrite a concurrent inventory update.
 
-If an update fails because the file or repository revision has changed:
-
-1. Re-read the latest `inventory.yaml`.
-2. Verify that the server ID has not already been registered.
-3. Check for an existing matching registration.
-4. Apply the new server entry to the latest inventory.
-5. Retry the update.
-
-Retries must be bounded.
-
-A successful registration must never overwrite or remove registrations created by other concurrent installation processes.
-
-Provider-specific concurrency behavior must be implemented and tested in the corresponding provider.
+Provider-specific concurrency behavior for other providers must be implemented and tested with those providers.
 
 ### 11.6 Uninstallation and Registration Retention
 

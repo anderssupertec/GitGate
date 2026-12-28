@@ -113,34 +113,36 @@ The selected backend is stored in the local configuration under `firewall.backen
 
 The running application validates and uses this configured backend rather than silently selecting another one.
 
-### Linux Installation Preparation
+### Linux Initial Installation
 
-The Linux CLI provides a firewall preparation command:
+The Linux CLI provides an interactive initial installation command:
 
     gitgate install --config /etc/gitgate/gitgate.yaml
 
-The command:
+The installer currently supports Linux and the GitHub repository provider. It:
 
-1. Checks that it is running on Linux.
-2. Loads and validates the existing configuration.
-3. Detects the active packet-filtering backend.
-4. Prepares GitGate-owned firewall infrastructure.
-5. Validates the prepared infrastructure.
-6. Saves the detected backend to `firewall.backend`.
+1. Prompts for the private control repository and branch.
+2. Uses the operating-system hostname as the inventory server name.
+3. Requests two different GitHub fine-grained Personal Access Tokens through hidden terminal input.
+4. Validates the bootstrap token's repository write access.
+5. Checks for an existing server registration under the hostname.
+6. Reuses the registered UUIDv4 or generates a new one.
+7. Initializes the control repository when appropriate, registers the server in `inventory.yaml`, and creates `access/initial.yaml` if missing.
+8. Verifies that the runtime token can read and decode `inventory.yaml`.
+9. Stores only the runtime token in the platform credential store.
+10. Detects and prepares the Linux firewall backend.
+11. Writes the initial local configuration without overwriting an existing file.
 
-The configuration must already contain all required application settings.
+Token permissions must be configured by the administrator:
 
-Supported backends:
+- Bootstrap token: repository Contents read/write access.
+- Runtime token: repository Contents read access only.
 
-- `nftables`
-- `iptables`
-- `iptables-nft`
+The installer verifies runtime read access but cannot prove that the runtime token has no write permission. The administrator must ensure that the runtime token is configured without write permissions.
 
-The command requires sufficient operating-system privileges to inspect and prepare firewall infrastructure and update the configuration file.
+The bootstrap token is used only during installation and is not persisted. The runtime token is used by the service. On Linux it is stored in `/etc/gitgate/github.token` with mode `0600`. On Windows the credential implementation uses Windows Credential Manager, although the interactive installer is currently Linux-only.
 
-It does not flush the complete firewall ruleset or intentionally modify unrelated administrator-owned firewall objects.
-
-The command does not install the GitGate executable, create system users, configure systemd or enable automatic startup. Those tasks belong to the future complete installer.
+The command prepares firewall infrastructure and creates the initial configuration. It does not install the executable, create or configure a systemd service, enable automatic startup, or provide an uninstaller.
 
 ## Local Configuration
 
@@ -350,18 +352,15 @@ PowerShell:
 
 ## Installation Status
 
-The repository currently provides the GitGate executable and Linux firewall installation preparation command.
+The repository provides the GitGate executable and an interactive Linux initial installation workflow for the GitHub provider.
 
 The following functionality is not yet implemented:
 
-- Complete Linux installer.
 - Windows installer.
 - Uninstaller.
 - systemd service installation and management.
 - Windows service registration.
-- Provider-independent interactive installation.
-- Two-token installation and runtime credential workflow.
-- Automatic server registration in the control repository.
+- Provider-independent installation for providers other than GitHub.
 - Ansible deployment.
 - Automated application upgrades.
 - Separate GitGateHealth executable.
@@ -372,7 +371,7 @@ The following functionality is not yet implemented:
 - Forgejo provider.
 - Bitbucket provider.
 
-The existing `gitgate install` command prepares Linux firewall infrastructure and saves the detected backend. It is not a complete operating-system installation workflow.
+The existing `gitgate install` command performs initial GitHub repository registration, provisions separate bootstrap and runtime credentials, prepares Linux firewall infrastructure and writes the initial local configuration. It is not a complete operating-system installation workflow.
 
 ## Documentation
 
@@ -407,12 +406,12 @@ The current implementation provides:
 - Linux iptables legacy backend.
 - Linux iptables-nft backend.
 - Linux firewall discovery and preparation.
-- Linux installation preparation CLI.
+- Linux interactive initial installer with GitHub bootstrap/runtime tokens and server registration.
 - Configuration persistence of the detected Linux backend.
 
 The configuration layer recognizes the planned provider identifiers, but only GitHub is currently implemented as a working repository provider.
 
-Complete installers, two-token credential provisioning, service lifecycle management, additional repository providers, Secure mode, health monitoring and automated release packaging remain future work.
+Windows installation, service lifecycle management, provider implementations beyond GitHub, Secure mode, health monitoring and automated release packaging remain future work.
 
 ## License
 
