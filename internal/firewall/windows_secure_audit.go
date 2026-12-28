@@ -1,6 +1,7 @@
 package firewall
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -23,10 +24,14 @@ type windowsFirewallAuditCommandRunner interface {
 
 type windowsFirewallAuditPowerShellRunner struct{}
 
-// WindowsFirewallPolicyAudit describes the effective firewall policy.
+// WindowsFirewallPolicyAudit describes the effective firewall policy and
+// network topology.
 type WindowsFirewallPolicyAudit struct {
-	Profiles   []WindowsFirewallProfileAudit   `json:"profiles"`
-	AllowRules []WindowsFirewallAllowRuleAudit `json:"allow_rules"`
+	Profiles        []WindowsFirewallProfileAudit        `json:"profiles"`
+	AllowRules      []WindowsFirewallAllowRuleAudit      `json:"allow_rules"`
+	Routes          []WindowsFirewallRouteAudit          `json:"routes"`
+	Interfaces      []WindowsFirewallInterfaceAudit      `json:"interfaces"`
+	NetworkProfiles []WindowsFirewallNetworkProfileAudit `json:"network_profiles"`
 }
 
 // WindowsFirewallProfileAudit describes one effective firewall profile.
@@ -234,9 +239,12 @@ func (windowsFirewallAuditPowerShellRunner) Run(
 
 	cmd.Env = os.Environ()
 
-	output, err := cmd.CombinedOutput()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
+	output, err := cmd.Output()
 	if err != nil {
-		details := strings.TrimSpace(string(output))
+		details := strings.TrimSpace(stderr.String())
 		if details == "" {
 			return nil, fmt.Errorf("PowerShell execution failed: %w", err)
 		}
@@ -256,6 +264,7 @@ $ErrorActionPreference = 'Stop'
 
 try {
     Import-Module NetSecurity -ErrorAction Stop
+    Import-Module NetAdapter -ErrorAction Stop
 
     $profiles = @(
         Get-NetFirewallProfile -PolicyStore ActiveStore |
@@ -284,9 +293,53 @@ try {
             }
     )
 
+    $routes = @(
+        Get-NetRoute -PolicyStore ActiveStore |
+            Where-Object {
+                $_.DestinationPrefix -eq '0.0.0.0/0' -or
+                $_.DestinationPrefix -eq '::/0'
+            } |
+            ForEach-Object {
+                [PSCustomObject]@{
+                    address_family = [string]$_.AddressFamily
+                    destination_prefix = [string]$_.DestinationPrefix
+                    interface_index = [int]$_.InterfaceIndex
+                    interface_alias = [string]$_.InterfaceAlias
+                    next_hop = [string]$_.NextHop
+                    state = [string]$_.State
+                }
+            }
+    )
+
+    $interfaces = @(
+        Get-NetAdapter -IncludeHidden |
+            Where-Object { $_.Status -eq 'Up' } |
+            ForEach-Object {
+                [PSCustomObject]@{
+                    interface_index = [int]$_.ifIndex
+                    interface_alias = [string]$_.Name
+                    connected = $true
+                }
+            }
+    )
+
+    $networkProfiles = @(
+        Get-NetConnectionProfile |
+            ForEach-Object {
+                [PSCustomObject]@{
+                    interface_index = [int]$_.InterfaceIndex
+                    interface_alias = [string]$_.InterfaceAlias
+                    network_category = [string]$_.NetworkCategory
+                }
+            }
+    )
+
     $result = [PSCustomObject]@{
         profiles = @($profiles)
         allow_rules = @($allowRules)
+        routes = @($routes)
+        interfaces = @($interfaces)
+        network_profiles = @($networkProfiles)
     }
 
     $result | ConvertTo-Json -Depth 6 -Compress
