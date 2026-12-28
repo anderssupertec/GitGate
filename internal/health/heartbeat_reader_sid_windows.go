@@ -325,14 +325,9 @@ func setHeartbeatDirectoryACL(
 // PrepareHeartbeatDirectoryForReaderSID secures a dedicated Windows
 // heartbeat directory and an existing heartbeat file.
 //
-// The heartbeat file must be a direct child of the directory.
-// Parent directory ACLs are never changed.
-//
-// Existing reparse points in the parent path and heartbeat directory
-// are rejected before ACL changes are made.
-//
-// Object type, reparse-point status, owner verification, and DACL
-// modification are performed through the same handle.
+// The parent and child directories are pinned by handles. Directory creation,
+// file opening, owner verification, and DACL updates are performed relative
+// to those handles rather than by resolving the paths again.
 func PrepareHeartbeatDirectoryForReaderSID(
 	directory string,
 	heartbeatPath string,
@@ -371,49 +366,72 @@ func PrepareHeartbeatDirectoryForReaderSID(
 		return err
 	}
 
-	parentDirectory := filepath.Dir(directory)
-
-	if err := verifyHeartbeatPathNoReparsePoints(
-		parentDirectory,
-		true,
-	); err != nil {
-		return fmt.Errorf(
-			"verify heartbeat parent directory path: %w",
-			err,
-		)
-	}
-
-	if err := os.Mkdir(directory, 0700); err != nil &&
-		!errors.Is(err, os.ErrExist) {
-		return fmt.Errorf("create heartbeat directory: %w", err)
-	}
-
-	if err := verifyHeartbeatPathNoReparsePoints(
-		directory,
-		true,
-	); err != nil {
-		return fmt.Errorf(
-			"verify heartbeat directory path: %w",
-			err,
-		)
-	}
-
-	if err := setHeartbeatDirectoryACL(
-		directory,
+	directoryDescriptor, err := heartbeatDirectorySecurityDescriptor(
 		writerSID,
 		reader,
-	); err != nil {
+	)
+	if err != nil {
 		return err
 	}
 
-	fileHandle, err := openHeartbeatFile(heartbeatPath)
+	fileDescriptor, err := heartbeatFileSecurityDescriptor(
+		writerSID,
+		reader,
+	)
 	if err != nil {
-		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) ||
-			errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
+		return err
+	}
+
+	// Pass the complete directory path. The helper returns a pinned
+	// handle to its parent and the directory's leaf name.
+	parentHandle, directoryName, err := openHeartbeatParentForReaderSID(
+		directory,
+	)
+	if err != nil {
+		return fmt.Errorf("open heartbeat parent securely: %w", err)
+	}
+	defer windows.CloseHandle(parentHandle)
+
+	if directoryName == "" {
+		return errors.New("heartbeat directory cannot be a volume root")
+	}
+
+	directoryHandle, err := createOrOpenHeartbeatDirectoryForReaderSID(
+		parentHandle,
+		directoryName,
+		directoryDescriptor,
+	)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(directoryHandle)
+
+	if err := verifyHeartbeatHandleOwner(directoryHandle, writerSID); err != nil {
+		return fmt.Errorf("verify heartbeat directory ownership: %w", err)
+	}
+
+	if err := setHeartbeatHandleDACL(
+		directoryHandle,
+		directoryDescriptor,
+	); err != nil {
+		return fmt.Errorf("secure heartbeat directory: %w", err)
+	}
+
+	fileName := filepath.Base(heartbeatPath)
+
+	fileHandle, err := openHeartbeatFileRelativeForReaderSID(
+		directoryHandle,
+		fileName,
+	)
+	if err != nil {
+		if isHeartbeatWindowsNotFound(err) {
 			return nil
 		}
 
-		return fmt.Errorf("open existing heartbeat file: %w", err)
+		return fmt.Errorf(
+			"open existing heartbeat file relative to directory: %w",
+			err,
+		)
 	}
 	defer windows.CloseHandle(fileHandle)
 
@@ -422,21 +440,10 @@ func PrepareHeartbeatDirectoryForReaderSID(
 	}
 
 	if err := verifyHeartbeatHandleOwner(fileHandle, writerSID); err != nil {
-		return fmt.Errorf(
-			"verify existing heartbeat ownership: %w",
-			err,
-		)
+		return fmt.Errorf("verify existing heartbeat ownership: %w", err)
 	}
 
-	descriptor, err := heartbeatFileSecurityDescriptor(
-		writerSID,
-		reader,
-	)
-	if err != nil {
-		return err
-	}
-
-	if err := setHeartbeatHandleDACL(fileHandle, descriptor); err != nil {
+	if err := setHeartbeatHandleDACL(fileHandle, fileDescriptor); err != nil {
 		return fmt.Errorf("secure existing heartbeat file: %w", err)
 	}
 
