@@ -157,9 +157,28 @@ func createNFTablesPreparation(
 	return validateNFTablesPreparation(ctx, runner)
 }
 
+// validateNFTablesPreparation is used by Preserve Mode. It deliberately
+// requires an accept policy.
 func validateNFTablesPreparation(
 	ctx context.Context,
 	runner LinuxCommandRunner,
+) error {
+	return validateNFTablesPreparationPolicy(ctx, runner, false)
+}
+
+// validateNFTablesPreparationForSecureMode accepts either policy so that
+// an already-secured GitGate chain remains valid on subsequent starts.
+func validateNFTablesPreparationForSecureMode(
+	ctx context.Context,
+	runner LinuxCommandRunner,
+) error {
+	return validateNFTablesPreparationPolicy(ctx, runner, true)
+}
+
+func validateNFTablesPreparationPolicy(
+	ctx context.Context,
+	runner LinuxCommandRunner,
+	allowDrop bool,
 ) error {
 	output, err := runner.Run(
 		ctx,
@@ -203,9 +222,21 @@ func validateNFTablesPreparation(
 		)
 	}
 
-	if !chain.validPolicy {
+	validPolicy := chain.validPolicy
+	if allowDrop {
+		validPolicy = validPolicy || chain.validDropPolicy
+	}
+
+	if !validPolicy {
+		if allowDrop {
+			return fmt.Errorf(
+				"GitGate nftables chain %s must have an accept or drop policy",
+				linuxNFTablesChain,
+			)
+		}
+
 		return fmt.Errorf(
-			"GitGate nftables chain %s does not have the expected accept policy",
+			"GitGate nftables chain %s must have an accept policy",
 			linuxNFTablesChain,
 		)
 	}
@@ -235,10 +266,11 @@ func containsNFTablesMarker(output, marker string) bool {
 }
 
 type nftablesChainState struct {
-	exists      bool
-	validHook   bool
-	validPolicy bool
-	owned       bool
+	exists          bool
+	validHook       bool
+	validPolicy     bool
+	validDropPolicy bool
+	owned           bool
 }
 
 func inspectNFTablesInputChain(
@@ -305,14 +337,14 @@ func inspectNFTablesInputChain(
 				"type filter hook input priority ",
 			) {
 				state.validHook = true
-
-				if strings.Contains(chainLine, "policy accept;") {
-					state.validPolicy = true
-				}
 			}
 
 			if strings.Contains(chainLine, "policy accept;") {
 				state.validPolicy = true
+			}
+
+			if strings.Contains(chainLine, "policy drop;") {
+				state.validDropPolicy = true
 			}
 
 			if chainLine == `comment "`+linuxNFTablesChainMarker+`"` {
@@ -320,7 +352,6 @@ func inspectNFTablesInputChain(
 			}
 		}
 
-		// Continue scanning after the closing brace to detect duplicates.
 		i = chainEnd
 	}
 

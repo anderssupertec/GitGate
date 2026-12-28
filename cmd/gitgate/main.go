@@ -64,9 +64,10 @@ func runService(configPath string) error {
 		return fmt.Errorf("load configuration: %w", err)
 	}
 
-	if cfg.FirewallMode != domain.FirewallModePreserve {
+	if cfg.FirewallMode == domain.FirewallModeSecure &&
+		runtime.GOOS != "linux" {
 		return fmt.Errorf(
-			"firewall mode %q is not implemented; only preserve mode is currently supported",
+			"firewall mode %q is supported only on Linux",
 			cfg.FirewallMode,
 		)
 	}
@@ -100,6 +101,45 @@ func runService(configPath string) error {
 				log.Printf("Close firewall backend: %v", err)
 			}
 		}()
+	}
+
+	if cfg.FirewallMode == domain.FirewallModeSecure {
+		manager, err := configuredLinuxFirewallManager(cfg)
+		if err != nil {
+			return err
+		}
+
+		ports := make(
+			[]firewall.LinuxPermanentAllowedPort,
+			0,
+			len(cfg.PermanentAllowedPorts),
+		)
+
+		for _, entry := range cfg.PermanentAllowedPorts {
+			ports = append(ports, firewall.LinuxPermanentAllowedPort{
+				Protocol: entry.Protocol,
+				Port:     entry.Port,
+			})
+		}
+
+		log.Printf(
+			"WARNING: Secure Mode will apply a default-deny inbound firewall policy using backend %q. Existing firewall permissions may be changed. Ensure SSH or other required management ports are included in permanent_allowed_ports.",
+			manager,
+		)
+
+		if err := firewall.ApplyLinuxSecureFirewall(
+			context.Background(),
+			manager,
+			ports,
+		); err != nil {
+			return fmt.Errorf("apply Linux Secure Mode firewall policy: %w", err)
+		}
+
+		log.Printf(
+			"Linux Secure Mode firewall policy applied: backend=%s permanent_allowed_ports=%d",
+			manager,
+			len(ports),
+		)
 	}
 
 	store, err := state.OpenJSONStore(cfg.StatePath)
@@ -193,6 +233,27 @@ func runService(configPath string) error {
 	return nil
 }
 
+func configuredLinuxFirewallManager(
+	cfg config.Config,
+) (firewall.LinuxFirewallManager, error) {
+	switch cfg.LinuxFirewallBackend {
+	case config.LinuxFirewallBackendNFTables:
+		return firewall.LinuxFirewallNFTables, nil
+
+	case config.LinuxFirewallBackendIPTables:
+		return firewall.LinuxFirewallIPTables, nil
+
+	case config.LinuxFirewallBackendIPTablesNFT:
+		return firewall.LinuxFirewallIPTablesNFT, nil
+
+	default:
+		return "", fmt.Errorf(
+			"unsupported configured Linux firewall backend %q",
+			cfg.LinuxFirewallBackend,
+		)
+	}
+}
+
 func newFirewallBackend(
 	cfg config.Config,
 ) (firewall.Firewall, error) {
@@ -208,36 +269,22 @@ func newFirewallBackend(
 		return fw, nil
 
 	case "linux":
-		var (
-			fw      firewall.Firewall
-			manager firewall.LinuxFirewallManager
-		)
+		manager, err := configuredLinuxFirewallManager(cfg)
+		if err != nil {
+			if cfg.LinuxFirewallBackend == "" {
+				return nil, fmt.Errorf(
+					"firewall.backend must be configured on Linux; "+
+						"expected one of %q, %q or %q",
+					config.LinuxFirewallBackendNFTables,
+					config.LinuxFirewallBackendIPTables,
+					config.LinuxFirewallBackendIPTablesNFT,
+				)
+			}
 
-		switch cfg.LinuxFirewallBackend {
-		case config.LinuxFirewallBackendNFTables:
-			manager = firewall.LinuxFirewallNFTables
-
-		case config.LinuxFirewallBackendIPTables:
-			manager = firewall.LinuxFirewallIPTables
-
-		case config.LinuxFirewallBackendIPTablesNFT:
-			manager = firewall.LinuxFirewallIPTablesNFT
-
-		case "":
-			return nil, fmt.Errorf(
-				"firewall.backend must be configured on Linux; "+
-					"expected one of %q, %q or %q",
-				config.LinuxFirewallBackendNFTables,
-				config.LinuxFirewallBackendIPTables,
-				config.LinuxFirewallBackendIPTablesNFT,
-			)
-
-		default:
-			return nil, fmt.Errorf(
-				"unsupported configured Linux firewall backend %q",
-				cfg.LinuxFirewallBackend,
-			)
+			return nil, err
 		}
+
+		var fw firewall.Firewall
 
 		switch manager {
 		case firewall.LinuxFirewallNFTables,
