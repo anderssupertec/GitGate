@@ -55,14 +55,20 @@ func validWindowsFirewallPolicyAuditJSON() []byte {
 				"display_name": "Example local rule",
 				"description": "Example local rule description",
 				"policy_store_source_type": "Local",
-				"policy_store_source": "PersistentStore"
+				"policy_store_source": "PersistentStore",
+				"protocols": ["TCP", "UDP"],
+				"local_ports": ["443", "5353"],
+				"remote_ports": ["Any"]
 			},
 			{
 				"name": "ExampleGPOAllowRule",
 				"display_name": "Example GPO rule",
 				"description": "Example GPO rule description",
 				"policy_store_source_type": "GroupPolicy",
-				"policy_store_source": "example.local\\Firewall Policy"
+				"policy_store_source": "example.local\\Firewall Policy",
+				"protocols": ["ICMPv4"],
+				"local_ports": ["Any"],
+				"remote_ports": ["Any"]
 			}
 		]
 	}`)
@@ -91,11 +97,26 @@ func TestWindowsFirewallPolicyAuditorAudit(t *testing.T) {
 		t.Fatalf("allow rules = %d, want 2", len(audit.AllowRules))
 	}
 
-	if audit.AllowRules[0].Description != "Example local rule description" {
-		t.Errorf(
-			"rule description = %q",
-			audit.AllowRules[0].Description,
-		)
+	rule := audit.AllowRules[0]
+
+	if rule.Description != "Example local rule description" {
+		t.Errorf("rule description = %q", rule.Description)
+	}
+
+	if len(rule.Protocols) != 2 ||
+		rule.Protocols[0] != "TCP" ||
+		rule.Protocols[1] != "UDP" {
+		t.Errorf("rule protocols = %v, want [TCP UDP]", rule.Protocols)
+	}
+
+	if len(rule.LocalPorts) != 2 ||
+		rule.LocalPorts[0] != "443" ||
+		rule.LocalPorts[1] != "5353" {
+		t.Errorf("rule local ports = %v, want [443 5353]", rule.LocalPorts)
+	}
+
+	if len(rule.RemotePorts) != 1 || rule.RemotePorts[0] != "Any" {
+		t.Errorf("rule remote ports = %v, want [Any]", rule.RemotePorts)
 	}
 }
 
@@ -248,6 +269,10 @@ func TestWindowsFirewallAuditScriptUsesActiveStore(t *testing.T) {
 		"-Direction Inbound",
 		"-Enabled True",
 		"-Action Allow",
+		"Get-NetFirewallPortFilter",
+		"LocalPort",
+		"RemotePort",
+		"Protocol",
 		"AllowInboundRules",
 		"AllowLocalFirewallRules",
 		"PolicyStoreSourceType",

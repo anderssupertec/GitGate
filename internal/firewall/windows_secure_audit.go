@@ -44,13 +44,17 @@ type WindowsFirewallProfileAudit struct {
 	PolicyStoreSourceType   string `json:"policy_store_source_type"`
 }
 
-// WindowsFirewallAllowRuleAudit describes an enabled inbound Allow rule.
+// WindowsFirewallAllowRuleAudit describes an enabled inbound Allow rule,
+// including its effective protocol and port filters.
 type WindowsFirewallAllowRuleAudit struct {
-	Name                  string `json:"name"`
-	DisplayName           string `json:"display_name"`
-	Description           string `json:"description"`
-	PolicyStoreSourceType string `json:"policy_store_source_type"`
-	PolicyStoreSource     string `json:"policy_store_source"`
+	Name                  string   `json:"name"`
+	DisplayName           string   `json:"display_name"`
+	Description           string   `json:"description"`
+	PolicyStoreSourceType string   `json:"policy_store_source_type"`
+	PolicyStoreSource     string   `json:"policy_store_source"`
+	Protocols             []string `json:"protocols"`
+	LocalPorts            []string `json:"local_ports"`
+	RemotePorts           []string `json:"remote_ports"`
 }
 
 // NewWindowsFirewallPolicyAuditor creates an auditor for Windows.
@@ -99,7 +103,7 @@ func (a *WindowsFirewallPolicyAuditor) Audit(
 }
 
 // Validate checks that the audit contains all three Windows Firewall profiles
-// and complete information about every active inbound Allow rule.
+// and complete identity information about every active inbound Allow rule.
 func (a WindowsFirewallPolicyAudit) Validate() error {
 	if len(a.Profiles) != 3 {
 		return fmt.Errorf(
@@ -283,12 +287,47 @@ try {
     $allowRules = @(
         Get-NetFirewallRule -PolicyStore ActiveStore -Direction Inbound -Enabled True -Action Allow |
             ForEach-Object {
+                $rule = $_
+                $portFilters = @($rule | Get-NetFirewallPortFilter -ErrorAction Stop)
+
+                $protocols = @(
+                    $portFilters |
+                        ForEach-Object { [string]$_.Protocol } |
+                        Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+                        Sort-Object -Unique
+                )
+
+                $localPorts = @(
+                    $portFilters |
+                        ForEach-Object {
+                            foreach ($port in @($_.LocalPort)) {
+                                [string]$port
+                            }
+                        } |
+                        Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+                        Sort-Object -Unique
+                )
+
+                $remotePorts = @(
+                    $portFilters |
+                        ForEach-Object {
+                            foreach ($port in @($_.RemotePort)) {
+                                [string]$port
+                            }
+                        } |
+                        Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+                        Sort-Object -Unique
+                )
+
                 [PSCustomObject]@{
-                    name = [string]$_.Name
-                    display_name = [string]$_.DisplayName
-                    description = [string]$_.Description
-                    policy_store_source_type = [string]$_.PolicyStoreSourceType
-                    policy_store_source = [string]$_.PolicyStoreSource
+                    name = [string]$rule.Name
+                    display_name = [string]$rule.DisplayName
+                    description = [string]$rule.Description
+                    policy_store_source_type = [string]$rule.PolicyStoreSourceType
+                    policy_store_source = [string]$rule.PolicyStoreSource
+                    protocols = @($protocols)
+                    local_ports = @($localPorts)
+                    remote_ports = @($remotePorts)
                 }
             }
     )
@@ -342,7 +381,7 @@ try {
         network_profiles = @($networkProfiles)
     }
 
-    $result | ConvertTo-Json -Depth 6 -Compress
+    $result | ConvertTo-Json -Depth 8 -Compress
 }
 catch {
     [Console]::Error.WriteLine($_.Exception.Message)
