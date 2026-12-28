@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/anderssupertec/GitGate/internal/bitbucket"
 	"github.com/anderssupertec/GitGate/internal/config"
 	"github.com/anderssupertec/GitGate/internal/forgejo"
 	"github.com/anderssupertec/GitGate/internal/gitea"
@@ -68,11 +69,19 @@ func newRepositoryReader(
 		}
 		return reader, nil
 
-	default:
-		return nil, fmt.Errorf(
-			"repository provider %q is not implemented yet",
-			provider,
+	case config.RepositoryProviderBitbucket:
+		reader, err := bitbucket.NewHTTPClientFromCredentialForBranch(
+			cfg.EffectiveRepositoryURL(),
+			cfg.Branch,
+			httpClient,
 		)
+		if err != nil {
+			return nil, fmt.Errorf("initialize Bitbucket repository provider: %w", err)
+		}
+		return reader, nil
+
+	default:
+		return nil, fmt.Errorf("unsupported repository provider %q", provider)
 	}
 }
 
@@ -81,14 +90,9 @@ func validateRepositoryProvider(provider string) error {
 	case config.RepositoryProviderGitHub,
 		config.RepositoryProviderGitLab,
 		config.RepositoryProviderGitea,
-		config.RepositoryProviderForgejo:
+		config.RepositoryProviderForgejo,
+		config.RepositoryProviderBitbucket:
 		return nil
-
-	case config.RepositoryProviderBitbucket:
-		return fmt.Errorf(
-			"repository provider %q is not implemented yet",
-			provider,
-		)
 
 	default:
 		return fmt.Errorf("unsupported repository provider %q", provider)

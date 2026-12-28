@@ -26,7 +26,6 @@ func TestValidateRepositoryProvider(t *testing.T) {
 		},
 		{
 			provider: config.RepositoryProviderBitbucket,
-			wantErr:  "not implemented yet",
 		},
 		{
 			provider: "unknown",
@@ -60,30 +59,22 @@ func TestValidateRepositoryProvider(t *testing.T) {
 	}
 }
 
-func TestNewRepositoryReaderRejectsUnimplementedProviders(t *testing.T) {
-	providers := []string{
-		config.RepositoryProviderBitbucket,
+func TestNewRepositoryReaderRejectsUnknownProvider(t *testing.T) {
+	cfg := config.Config{
+		RepositoryProvider: "unknown",
 	}
 
-	for _, provider := range providers {
-		t.Run(provider, func(t *testing.T) {
-			cfg := config.Config{
-				RepositoryProvider: provider,
-			}
+	reader, err := newRepositoryReader(cfg, nil)
 
-			reader, err := newRepositoryReader(cfg, nil)
+	if reader != nil {
+		t.Fatal("newRepositoryReader() returned a reader for an unknown provider")
+	}
 
-			if reader != nil {
-				t.Fatal("newRepositoryReader() returned a reader for an unimplemented provider")
-			}
+	if err == nil {
+		t.Fatal("newRepositoryReader() error = nil")
+	}
 
-			if err == nil {
-				t.Fatal("newRepositoryReader() error = nil")
-			}
-
-			if !strings.Contains(err.Error(), "not implemented yet") {
-				t.Fatalf("error = %q, want not implemented error", err)
-			}
-		})
+	if !strings.Contains(err.Error(), "unsupported repository provider") {
+		t.Fatalf("error = %q, want unsupported provider error", err)
 	}
 }
