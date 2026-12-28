@@ -3,7 +3,6 @@ package config
 import (
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -38,7 +37,6 @@ type Config struct {
 
 	HealthHeartbeatPath string
 	HealthReaderGID     *uint32
-	HealthReaderSID     string
 }
 
 // EffectiveHeartbeatPath returns the configured heartbeat path.
@@ -77,7 +75,6 @@ func (c Config) Validate() error {
 
 	switch c.LinuxFirewallBackend {
 	case "":
-		// Empty is permitted for configurations that do not use Linux.
 	case LinuxFirewallBackendNFTables,
 		LinuxFirewallBackendIPTables,
 		LinuxFirewallBackendIPTablesNFT:
@@ -112,18 +109,6 @@ func (c Config) Validate() error {
 		}
 	}
 
-	if c.HealthReaderGID != nil && c.HealthReaderSID != "" {
-		return errors.New(
-			"health.reader_gid and health.reader_sid cannot both be configured",
-		)
-	}
-
-	if c.HealthReaderSID != "" {
-		if err := validateWindowsSID(c.HealthReaderSID); err != nil {
-			return fmt.Errorf("invalid health.reader_sid: %w", err)
-		}
-	}
-
 	seenPorts := make(map[PermanentAllowedPort]struct{}, len(c.PermanentAllowedPorts))
 
 	for _, entry := range c.PermanentAllowedPorts {
@@ -146,42 +131,6 @@ func (c Config) Validate() error {
 		}
 
 		seenPorts[entry] = struct{}{}
-	}
-
-	return nil
-}
-
-func validateWindowsSID(value string) error {
-	if strings.TrimSpace(value) != value {
-		return errors.New("SID must not contain surrounding whitespace")
-	}
-
-	parts := strings.Split(value, "-")
-	if len(parts) < 4 || parts[0] != "S" || parts[1] != "1" {
-		return errors.New("expected SID format S-1-authority-subauthority")
-	}
-
-	if len(parts)-3 > 15 {
-		return errors.New("SID contains more than 15 subauthorities")
-	}
-
-	authority, err := strconv.ParseUint(parts[2], 10, 48)
-	if err != nil {
-		return errors.New("SID identifier authority must be a decimal 48-bit value")
-	}
-	_ = authority
-
-	for i, part := range parts[3:] {
-		if part == "" {
-			return fmt.Errorf("SID subauthority %d is empty", i)
-		}
-
-		if _, err := strconv.ParseUint(part, 10, 32); err != nil {
-			return fmt.Errorf(
-				"SID subauthority %d must be a decimal 32-bit value",
-				i,
-			)
-		}
 	}
 
 	return nil

@@ -10,7 +10,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"time"
 
 	"github.com/anderssupertec/GitGate/internal/app"
@@ -134,81 +133,6 @@ func runService(configPath string) error {
 
 	heartbeatPath := cfg.EffectiveHeartbeatPath()
 
-	if cfg.HealthReaderSID != "" {
-		if runtime.GOOS != "windows" {
-			return fmt.Errorf(
-				"health.reader_sid is supported only on Windows",
-			)
-		}
-
-		stateDirectory, err := filepath.Abs(filepath.Dir(cfg.StatePath))
-		if err != nil {
-			return fmt.Errorf(
-				"resolve state ledger directory: %w",
-				err,
-			)
-		}
-
-		stateDirectory = filepath.Clean(stateDirectory)
-
-		if cfg.HealthHeartbeatPath == "" {
-			heartbeatDirectory, err := filepath.Abs(
-				cfg.StatePath + ".health",
-			)
-			if err != nil {
-				return fmt.Errorf(
-					"resolve dedicated health heartbeat directory: %w",
-					err,
-				)
-			}
-
-			heartbeatDirectory = filepath.Clean(heartbeatDirectory)
-			heartbeatPath = filepath.Join(
-				heartbeatDirectory,
-				"heartbeat.json",
-			)
-		} else {
-			heartbeatPath, err = filepath.Abs(heartbeatPath)
-			if err != nil {
-				return fmt.Errorf(
-					"resolve configured health heartbeat path: %w",
-					err,
-				)
-			}
-
-			heartbeatPath = filepath.Clean(heartbeatPath)
-		}
-
-		heartbeatDirectory := filepath.Dir(heartbeatPath)
-
-		if err := validateHeartbeatDirectoryIsolation(
-			stateDirectory,
-			heartbeatDirectory,
-		); err != nil {
-			return fmt.Errorf(
-				"invalid health heartbeat directory: %w",
-				err,
-			)
-		}
-
-		if err := health.PrepareHeartbeatDirectoryForReaderSID(
-			heartbeatDirectory,
-			heartbeatPath,
-			cfg.HealthReaderSID,
-		); err != nil {
-			return fmt.Errorf(
-				"prepare health heartbeat directory for reader SID: %w",
-				err,
-			)
-		}
-
-		log.Printf(
-			"Health heartbeat reader SID enabled: sid=%s directory=%s",
-			cfg.HealthReaderSID,
-			heartbeatDirectory,
-		)
-	}
-
 	if cfg.HealthReaderGID != nil {
 		if err := health.PrepareHeartbeatDirectoryForReaderGroup(
 			filepath.Dir(heartbeatPath),
@@ -254,19 +178,6 @@ func runService(configPath string) error {
 				return nil
 			}
 
-			if cfg.HealthReaderSID != "" {
-				if err := health.WriteProcessHeartbeatAtWithReaderSID(
-					heartbeatPath,
-					completedAt,
-					os.Getpid(),
-					cfg.HealthReaderSID,
-				); err != nil {
-					return fmt.Errorf("write health heartbeat: %w", err)
-				}
-
-				return nil
-			}
-
 			if err := health.WriteProcessHeartbeatAt(
 				heartbeatPath,
 				completedAt,
@@ -282,55 +193,6 @@ func runService(configPath string) error {
 	}
 
 	log.Printf("GitGate stopped")
-
-	return nil
-}
-
-func validateHeartbeatDirectoryIsolation(
-	stateDirectory string,
-	heartbeatDirectory string,
-) error {
-	if stateDirectory == "" || heartbeatDirectory == "" {
-		return fmt.Errorf(
-			"state and heartbeat directories must not be empty",
-		)
-	}
-
-	stateDirectory = filepath.Clean(stateDirectory)
-	heartbeatDirectory = filepath.Clean(heartbeatDirectory)
-
-	if !filepath.IsAbs(stateDirectory) ||
-		!filepath.IsAbs(heartbeatDirectory) {
-		return fmt.Errorf(
-			"state and heartbeat directories must be absolute paths",
-		)
-	}
-
-	if strings.EqualFold(stateDirectory, heartbeatDirectory) {
-		return fmt.Errorf(
-			"heartbeat directory must not be the state ledger directory",
-		)
-	}
-
-	relativeStatePath, err := filepath.Rel(
-		heartbeatDirectory,
-		stateDirectory,
-	)
-	if err != nil {
-		// Different Windows volumes cannot contain one another.
-		return nil
-	}
-
-	if relativeStatePath == "." ||
-		(relativeStatePath != ".." &&
-			!strings.HasPrefix(
-				relativeStatePath,
-				".."+string(os.PathSeparator),
-			)) {
-		return fmt.Errorf(
-			"heartbeat directory must not be an ancestor of the state ledger directory",
-		)
-	}
 
 	return nil
 }

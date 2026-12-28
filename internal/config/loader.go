@@ -45,7 +45,6 @@ type yamlConfig struct {
 	Health struct {
 		HeartbeatPath string  `yaml:"heartbeat_path"`
 		ReaderGID     *uint32 `yaml:"reader_gid"`
-		ReaderSID     string  `yaml:"reader_sid"`
 	} `yaml:"health"`
 }
 
@@ -116,7 +115,6 @@ func LoadFrom(reader io.Reader) (Config, error) {
 		StatePath:            raw.State.Path,
 		HealthHeartbeatPath:  raw.Health.HeartbeatPath,
 		HealthReaderGID:      raw.Health.ReaderGID,
-		HealthReaderSID:      raw.Health.ReaderSID,
 	}
 
 	for _, entry := range raw.Firewall.PermanentAllowedPorts {
