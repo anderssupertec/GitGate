@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -37,17 +38,42 @@ func main() {
 
 func run() error {
 	if len(os.Args) > 1 && os.Args[1] == "install" {
-		return runInstall(os.Args[2:])
+		return runInstallCommand(os.Args[2:])
 	}
 
 	flags := flag.NewFlagSet("gitgate", flag.ContinueOnError)
+	flags.SetOutput(os.Stdout)
+
 	configPath := flags.String(
 		"config",
 		"gitgate.yaml",
 		"path to GitGate YAML configuration",
 	)
 
+	flags.Usage = func() {
+		fmt.Fprintln(flags.Output(), `GitGate - repository-driven firewall access manager
+
+Usage:
+  gitgate [options]
+  gitgate install [options]
+
+Service options:`)
+		flags.PrintDefaults()
+		fmt.Fprintln(flags.Output(), `
+Commands:
+  install    Prepare a GitGate installation
+
+Examples:
+  gitgate --config /etc/gitgate/gitgate.yaml
+  gitgate install --help
+  gitgate install --firewall-mode preserve ...
+  gitgate install --firewall-mode secure --permanent-allowed-ports 22/tcp,443/tcp ...`)
+	}
+
 	if err := flags.Parse(os.Args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return err
 	}
 
