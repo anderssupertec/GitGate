@@ -90,14 +90,6 @@ func runService(configPath string) error {
 		return fmt.Errorf("load configuration: %w", err)
 	}
 
-	if cfg.FirewallMode == domain.FirewallModeSecure &&
-		runtime.GOOS != "linux" {
-		return fmt.Errorf(
-			"firewall mode %q is supported only on Linux",
-			cfg.FirewallMode,
-		)
-	}
-
 	log.Printf(
 		"Starting GitGate: provider=%s repository=%s branch=%s server_id=%s global_max_ttl=%s",
 		cfg.EffectiveRepositoryProvider(),
@@ -130,42 +122,82 @@ func runService(configPath string) error {
 	}
 
 	if cfg.FirewallMode == domain.FirewallModeSecure {
-		manager, err := configuredLinuxFirewallManager(cfg)
-		if err != nil {
-			return err
+		switch runtime.GOOS {
+		case "linux":
+			manager, err := configuredLinuxFirewallManager(cfg)
+			if err != nil {
+				return err
+			}
+
+			ports := make(
+				[]firewall.LinuxPermanentAllowedPort,
+				0,
+				len(cfg.PermanentAllowedPorts),
+			)
+
+			for _, entry := range cfg.PermanentAllowedPorts {
+				ports = append(ports, firewall.LinuxPermanentAllowedPort{
+					Protocol: entry.Protocol,
+					Port:     entry.Port,
+				})
+			}
+
+			log.Printf(
+				"WARNING: Secure Mode will apply a default-deny inbound firewall policy using backend %q. Existing firewall permissions may be changed. Ensure SSH or other required management ports are included in permanent_allowed_ports.",
+				manager,
+			)
+
+			if err := firewall.ApplyLinuxSecureFirewall(
+				context.Background(),
+				manager,
+				ports,
+			); err != nil {
+				return fmt.Errorf("apply Linux Secure Mode firewall policy: %w", err)
+			}
+
+			log.Printf(
+				"Linux Secure Mode firewall policy applied: backend=%s permanent_allowed_ports=%d",
+				manager,
+				len(ports),
+			)
+
+		case "windows":
+			ports := make(
+				[]firewall.WindowsPermanentAllowedPort,
+				0,
+				len(cfg.PermanentAllowedPorts),
+			)
+
+			for _, entry := range cfg.PermanentAllowedPorts {
+				ports = append(ports, firewall.WindowsPermanentAllowedPort{
+					Protocol: entry.Protocol,
+					Port:     entry.Port,
+				})
+			}
+
+			log.Printf(
+				"WARNING: Windows Secure Mode will apply a default-deny inbound firewall policy. Existing inbound Allow rules may be disabled. Ensure management ports are included in permanent_allowed_ports.",
+			)
+
+			if err := firewall.ApplyWindowsSecureFirewall(
+				context.Background(),
+				ports,
+			); err != nil {
+				return fmt.Errorf("apply Windows Secure Mode firewall policy: %w", err)
+			}
+
+			log.Printf(
+				"Windows Secure Mode firewall policy applied: permanent_allowed_ports=%d",
+				len(ports),
+			)
+
+		default:
+			return fmt.Errorf(
+				"firewall mode %q is not supported on %s",
+				cfg.FirewallMode,
+				runtime.GOOS,
+			)
 		}
-
-		ports := make(
-			[]firewall.LinuxPermanentAllowedPort,
-			0,
-			len(cfg.PermanentAllowedPorts),
-		)
-
-		for _, entry := range cfg.PermanentAllowedPorts {
-			ports = append(ports, firewall.LinuxPermanentAllowedPort{
-				Protocol: entry.Protocol,
-				Port:     entry.Port,
-			})
-		}
-
-		log.Printf(
-			"WARNING: Secure Mode will apply a default-deny inbound firewall policy using backend %q. Existing firewall permissions may be changed. Ensure SSH or other required management ports are included in permanent_allowed_ports.",
-			manager,
-		)
-
-		if err := firewall.ApplyLinuxSecureFirewall(
-			context.Background(),
-			manager,
-			ports,
-		); err != nil {
-			return fmt.Errorf("apply Linux Secure Mode firewall policy: %w", err)
-		}
-
-		log.Printf(
-			"Linux Secure Mode firewall policy applied: backend=%s permanent_allowed_ports=%d",
-			manager,
-			len(ports),
-		)
 	}
 
 	store, err := state.OpenJSONStore(cfg.StatePath)
