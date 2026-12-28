@@ -180,6 +180,10 @@ func applyNFTablesSecurePolicy(
 		return fmt.Errorf("inspect GitGate nftables rules: %w", err)
 	}
 
+	if err := validateNFTablesSecureChainRules(output); err != nil {
+		return err
+	}
+
 	for _, rule := range rules {
 		marker := linuxSecureRulePrefix + rule.name
 		if strings.Contains(output, `comment "`+marker+`"`) {
@@ -226,12 +230,39 @@ func applyNFTablesSecurePolicy(
 	return nil
 }
 
+// validateNFTablesSecureChainRules rejects rules without GitGate ownership
+// markers. nft -a adds a handle to every rule, which distinguishes rule
+// expressions from chain declarations and comments.
+func validateNFTablesSecureChainRules(output string) error {
+	for _, rawLine := range strings.Split(output, "\n") {
+		line := strings.TrimSpace(rawLine)
+
+		if !strings.Contains(line, "# handle ") {
+			continue
+		}
+
+		if strings.Contains(line, `comment "`+linuxNFTablesRulePrefix) ||
+			strings.Contains(line, `comment "`+linuxSecureRulePrefix) {
+			continue
+		}
+
+		return fmt.Errorf(
+			"GitGate nftables chain contains a rule without a GitGate ownership marker; remove or migrate it before enabling Secure Mode: %s",
+			line,
+		)
+	}
+
+	return nil
+}
+
 func applyIPTablesSecurePolicy(
 	ctx context.Context,
 	rules []linuxSecureRule,
 	runner LinuxCommandRunner,
 ) error {
-	for _, command := range []string{"iptables", "ip6tables"} {
+	commands := []string{"iptables", "ip6tables"}
+
+	for _, command := range commands {
 		if _, err := runner.LookPath(command); err != nil {
 			return fmt.Errorf(
 				"required firewall command %s is unavailable: %w",
@@ -241,23 +272,25 @@ func applyIPTablesSecurePolicy(
 		}
 	}
 
-	for _, command := range []string{"iptables", "ip6tables"} {
+	for _, command := range commands {
+		position := 1
+
 		for _, rule := range linuxSecureRulesForIPTables(command, rules) {
-			checkArgs := append([]string{"-C", "INPUT"}, rule.args...)
-
-			if _, err := runner.Run(ctx, command, checkArgs...); err == nil {
-				continue
-			}
-
-			insertArgs := append([]string{"-I", "INPUT", "1"}, rule.args...)
-			if _, err := runner.Run(ctx, command, insertArgs...); err != nil {
+			if err := moveIPTablesInputRule(
+				ctx,
+				runner,
+				command,
+				position,
+				rule.args,
+			); err != nil {
 				return fmt.Errorf(
-					"add secure %s rule %q: %w",
+					"install secure %s rule %q: %w",
 					command,
 					rule.name,
 					err,
 				)
 			}
+			position++
 		}
 
 		anchorArgs := []string{
@@ -269,29 +302,48 @@ func applyIPTablesSecurePolicy(
 			linuxIPTablesChain,
 		}
 
-		checkAnchorArgs := append([]string{"-C", "INPUT"}, anchorArgs...)
-		if _, err := runner.Run(ctx, command, checkAnchorArgs...); err != nil {
-			insertAnchorArgs := append(
-				[]string{"-I", "INPUT", "1"},
-				anchorArgs...,
-			)
-			if _, err := runner.Run(
-				ctx,
+		if err := moveIPTablesInputRule(
+			ctx,
+			runner,
+			command,
+			position,
+			anchorArgs,
+		); err != nil {
+			return fmt.Errorf(
+				"install GitGate %s INPUT anchor: %w",
 				command,
-				insertAnchorArgs...,
-			); err != nil {
-				return fmt.Errorf(
-					"restore GitGate %s INPUT anchor: %w",
-					command,
-					err,
-				)
-			}
+				err,
+			)
+		}
+		position++
+
+		dropArgs := []string{
+			"-m",
+			"comment",
+			"--comment",
+			linuxSecureRulePrefix + "terminal",
+			"-j",
+			"DROP",
+		}
+
+		if err := moveIPTablesInputRule(
+			ctx,
+			runner,
+			command,
+			position,
+			dropArgs,
+		); err != nil {
+			return fmt.Errorf(
+				"install terminal Secure Mode DROP rule in %s INPUT: %w",
+				command,
+				err,
+			)
 		}
 	}
 
-	// Change the default policies only after all allow rules and anchors
-	// have been installed.
-	for _, command := range []string{"iptables", "ip6tables"} {
+	// Change the default policies only after the managed rules and the
+	// terminal DROP rules have been installed in both address families.
+	for _, command := range commands {
 		if _, err := runner.Run(
 			ctx,
 			command,
@@ -310,6 +362,46 @@ func applyIPTablesSecurePolicy(
 	return nil
 }
 
+func moveIPTablesInputRule(
+	ctx context.Context,
+	runner LinuxCommandRunner,
+	command string,
+	position int,
+	ruleArgs []string,
+) error {
+	checkArgs := append([]string{"-C", "INPUT"}, ruleArgs...)
+	deleteArgs := append([]string{"-D", "INPUT"}, ruleArgs...)
+
+	// Remove every existing copy so repeated Secure Mode application
+	// cannot leave duplicate managed rules behind.
+	for {
+		if _, err := runner.Run(ctx, command, checkArgs...); err != nil {
+			break
+		}
+
+		if _, err := runner.Run(ctx, command, deleteArgs...); err != nil {
+			return fmt.Errorf("remove existing managed rule: %w", err)
+		}
+	}
+
+	insertArgs := []string{
+		"-I",
+		"INPUT",
+		strconv.Itoa(position),
+	}
+	insertArgs = append(insertArgs, ruleArgs...)
+
+	if _, err := runner.Run(ctx, command, insertArgs...); err != nil {
+		return fmt.Errorf(
+			"insert managed rule at position %d: %w",
+			position,
+			err,
+		)
+	}
+
+	return nil
+}
+
 func linuxSecureRulesForIPTables(
 	command string,
 	rules []linuxSecureRule,
@@ -317,51 +409,49 @@ func linuxSecureRulesForIPTables(
 	result := make([]linuxSecureRule, 0, len(rules))
 
 	for _, rule := range rules {
+		var args []string
+
 		switch rule.name {
 		case "icmp":
 			if command != "iptables" {
 				continue
 			}
-			result = append(result, linuxSecureRule{
-				name: rule.name,
-				args: []string{"-p", "icmp", "-j", "ACCEPT"},
-			})
+			args = []string{"-p", "icmp"}
 
 		case "icmpv6":
 			if command != "ip6tables" {
 				continue
 			}
-			result = append(result, linuxSecureRule{
-				name: rule.name,
-				args: []string{"-p", "ipv6-icmp", "-j", "ACCEPT"},
-			})
+			args = []string{"-p", "ipv6-icmp"}
 
 		case "established":
-			result = append(result, linuxSecureRule{
-				name: rule.name,
-				args: []string{
-					"-m", "conntrack",
-					"--ctstate", "ESTABLISHED,RELATED",
-					"-j", "ACCEPT",
-				},
-			})
+			args = []string{
+				"-m", "conntrack",
+				"--ctstate", "ESTABLISHED,RELATED",
+			}
 
 		case "loopback":
-			result = append(result, linuxSecureRule{
-				name: rule.name,
-				args: []string{"-i", "lo", "-j", "ACCEPT"},
-			})
+			args = []string{"-i", "lo"}
 
 		default:
-			result = append(result, linuxSecureRule{
-				name: rule.name,
-				args: []string{
-					"-p", rule.args[0],
-					"--dport", rule.args[2],
-					"-j", "ACCEPT",
-				},
-			})
+			args = []string{
+				"-p", rule.args[0],
+				"-m", rule.args[0],
+				"--dport", rule.args[2],
+			}
 		}
+
+		args = append(
+			args,
+			"-m", "comment",
+			"--comment", linuxSecureRulePrefix+rule.name,
+			"-j", "ACCEPT",
+		)
+
+		result = append(result, linuxSecureRule{
+			name: rule.name,
+			args: args,
+		})
 	}
 
 	return result

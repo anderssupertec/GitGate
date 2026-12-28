@@ -18,6 +18,7 @@ type mockSecureRunner struct {
 	available map[string]bool
 	outputs   map[string]string
 	errors    map[string]error
+	matches   map[string]int
 	calls     []secureCommandCall
 }
 
@@ -30,6 +31,7 @@ func newMockSecureRunner() *mockSecureRunner {
 		},
 		outputs: make(map[string]string),
 		errors:  make(map[string]error),
+		matches: make(map[string]int),
 	}
 }
 
@@ -59,16 +61,37 @@ func (m *mockSecureRunner) Run(
 	if err := m.errors[key]; err != nil {
 		return m.outputs[key], err
 	}
-	return m.outputs[key], nil
+
+	switch {
+	case len(args) > 0 && args[0] == "-C":
+		if m.matches[key] > 0 {
+			return m.outputs[key], nil
+		}
+		return m.outputs[key], errors.New("rule not found")
+
+	case len(args) > 0 && args[0] == "-D":
+		checkArgs := append([]string{"-C"}, args[1:]...)
+		checkKey := secureCallKey(command, checkArgs...)
+
+		if m.matches[checkKey] == 0 {
+			return m.outputs[key], errors.New("rule not found")
+		}
+
+		m.matches[checkKey]--
+		return m.outputs[key], nil
+
+	default:
+		return m.outputs[key], nil
+	}
 }
 
 func securePreparedNFTablesTable(policy string) string {
 	return `table inet gitgate {
-	comment "` + linuxNFTablesTableMarker + `"
-	chain input {
-		type filter hook input priority filter; policy ` + policy + `;
-		comment "` + linuxNFTablesChainMarker + `"
-	}
+        comment "` + linuxNFTablesTableMarker + `"
+        chain input {
+                type filter hook input priority filter; policy ` + policy + `;
+                comment "` + linuxNFTablesChainMarker + `"
+        }
 }
 `
 }
@@ -229,6 +252,77 @@ func TestApplyIPTablesSecurePolicy(t *testing.T) {
 		if !found {
 			t.Errorf("%s default DROP policy was not applied", command)
 		}
+	}
+}
+
+func TestMoveIPTablesInputRuleRemovesAllDuplicates(t *testing.T) {
+	runner := newMockSecureRunner()
+	command := "iptables"
+	ruleArgs := []string{
+		"-m",
+		"comment",
+		"--comment",
+		"GitGate:secure:terminal",
+		"-j",
+		"DROP",
+	}
+
+	checkArgs := append([]string{"-C", "INPUT"}, ruleArgs...)
+	checkKey := secureCallKey(command, checkArgs...)
+	runner.matches[checkKey] = 3
+
+	err := moveIPTablesInputRule(
+		context.Background(),
+		runner,
+		command,
+		5,
+		ruleArgs,
+	)
+	if err != nil {
+		t.Fatalf("moveIPTablesInputRule() error = %v", err)
+	}
+
+	if runner.matches[checkKey] != 0 {
+		t.Errorf(
+			"remaining duplicate rules = %d, want 0",
+			runner.matches[checkKey],
+		)
+	}
+
+	deleteCount := 0
+	insertIndex := -1
+
+	for i, call := range runner.calls {
+		if call.command != command {
+			continue
+		}
+
+		switch {
+		case len(call.args) > 0 && call.args[0] == "-D":
+			deleteCount++
+
+		case len(call.args) > 0 && call.args[0] == "-I":
+			insertIndex = i
+
+			if secureCallKey(call.command, call.args...) != secureCallKey(
+				command,
+				append([]string{"-I", "INPUT", "5"}, ruleArgs...)...,
+			) {
+				t.Errorf("unexpected insertion command: %+v", call)
+			}
+		}
+	}
+
+	if deleteCount != 3 {
+		t.Errorf("delete command count = %d, want 3", deleteCount)
+	}
+
+	if insertIndex == -1 {
+		t.Fatal("managed rule was not inserted")
+	}
+
+	if insertIndex != len(runner.calls)-1 {
+		t.Errorf("insert command index = %d, want last command", insertIndex)
 	}
 }
 
