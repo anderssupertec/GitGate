@@ -131,70 +131,148 @@ func runInstall(args []string) error {
 	}
 
 	fmt.Printf("Server name: %s\n", serverName)
-
-	serverID, err := generateInstallUUID()
-	if err != nil {
-		return fmt.Errorf("generate server UUID: %w", err)
-	}
-
-	fmt.Printf("Server ID: %s\n", serverID)
 	fmt.Println()
 
-	token, err := readInstallToken()
+	fmt.Println("Two separate GitHub tokens are required.")
+	fmt.Println("Bootstrap token: Contents read/write, used only during installation.")
+	fmt.Println("Runtime token: Contents read-only, used by the GitGate service.")
+	fmt.Println()
+
+	fmt.Print("GitHub bootstrap token (input hidden): ")
+	bootstrapToken, err := readInstallToken()
 	if err != nil {
-		return err
+		return fmt.Errorf("read bootstrap token: %w", err)
+	}
+
+	fmt.Print("GitHub runtime read-only token (input hidden): ")
+	runtimeToken, err := readInstallToken()
+	if err != nil {
+		bootstrapToken = ""
+		return fmt.Errorf("read runtime token: %w", err)
+	}
+
+	if bootstrapToken == runtimeToken {
+		bootstrapToken = ""
+		runtimeToken = ""
+		return errors.New(
+			"bootstrap and runtime tokens must be different",
+		)
 	}
 
 	httpClient := &http.Client{
 		Timeout: 30 * time.Second,
 	}
 
-	githubClient, err := github.NewHTTPClientForBranch(
+	bootstrapClient, err := github.NewHTTPClientForBranch(
 		repository,
 		branch,
-		token,
+		bootstrapToken,
 		httpClient,
 	)
 	if err != nil {
-		return fmt.Errorf("initialize GitHub client: %w", err)
+		bootstrapToken = ""
+		runtimeToken = ""
+		return fmt.Errorf("initialize GitHub bootstrap client: %w", err)
+	}
+
+	runtimeClient, err := github.NewHTTPClientForBranch(
+		repository,
+		branch,
+		runtimeToken,
+		httpClient,
+	)
+	if err != nil {
+		bootstrapToken = ""
+		runtimeToken = ""
+		return fmt.Errorf("initialize GitHub runtime client: %w", err)
 	}
 
 	fmt.Println()
-	fmt.Println("Checking GitHub repository access...")
+	fmt.Println("Checking GitHub bootstrap token permissions...")
 
-	if err := githubClient.ValidateRepositoryWriteAccess(ctx); err != nil {
+	if err := bootstrapClient.ValidateRepositoryWriteAccess(ctx); err != nil {
+		bootstrapToken = ""
+		runtimeToken = ""
 		return fmt.Errorf(
-			"GitHub repository access validation failed: %w",
+			"GitHub bootstrap token validation failed: %w",
 			err,
 		)
 	}
 
-	fmt.Println("GitHub repository write access verified.")
+	fmt.Println("GitHub bootstrap write access verified.")
+
+	fmt.Println()
+	fmt.Println("Checking for an existing server registration...")
+
+	serverID, registered, err := bootstrapClient.FindRegisteredServerID(
+		ctx,
+		serverName,
+	)
+	if err != nil {
+		bootstrapToken = ""
+		runtimeToken = ""
+		return fmt.Errorf("check existing server registration: %w", err)
+	}
+
+	if registered {
+		fmt.Println("Existing server registration found. Reusing its server ID.")
+	} else {
+		serverID, err = generateInstallUUID()
+		if err != nil {
+			bootstrapToken = ""
+			runtimeToken = ""
+			return fmt.Errorf("generate server UUID: %w", err)
+		}
+
+		fmt.Println("No existing registration found. Generated a new server ID.")
+	}
+
+	fmt.Printf("Server ID: %s\n", serverID)
 
 	fmt.Println()
 	fmt.Println("Initializing GitHub control repository...")
 
-	if err := githubClient.BootstrapControlRepository(
+	if err := bootstrapClient.BootstrapControlRepository(
 		ctx,
 		serverName,
 		serverID,
 	); err != nil {
+		bootstrapToken = ""
+		runtimeToken = ""
 		return fmt.Errorf("initialize GitHub control repository: %w", err)
 	}
 
 	fmt.Println("GitHub control repository initialized.")
 
-	fmt.Println()
-	fmt.Println("Saving GitHub credential...")
+	// The bootstrap token is no longer needed and is never persisted.
+	bootstrapToken = ""
+	bootstrapClient = nil
 
-	if err := credentials.WriteGitHubToken(token); err != nil {
-		return fmt.Errorf("save GitHub credential: %w", err)
+	fmt.Println()
+	fmt.Println("Checking GitHub runtime token repository read access...")
+
+	if err := runtimeClient.ValidateRepositoryReadAccess(ctx); err != nil {
+		runtimeToken = ""
+		return fmt.Errorf(
+			"GitHub runtime token validation failed: %w",
+			err,
+		)
 	}
 
-	// Do not retain the token in the installer after storing it.
-	token = ""
+	fmt.Println("GitHub runtime repository read access verified.")
+	fmt.Println("Ensure the runtime token has Contents: Read and no write permissions.")
 
-	fmt.Println("GitHub credential saved.")
+	fmt.Println()
+	fmt.Println("Saving GitHub runtime credential...")
+
+	if err := credentials.WriteGitHubRuntimeToken(runtimeToken); err != nil {
+		runtimeToken = ""
+		return fmt.Errorf("save GitHub runtime credential: %w", err)
+	}
+
+	runtimeToken = ""
+
+	fmt.Println("GitHub runtime credential saved.")
 
 	fmt.Println()
 	fmt.Println("Detecting and preparing Linux firewall...")
@@ -267,8 +345,6 @@ func readInstallToken() (string, error) {
 		)
 	}
 
-	fmt.Print("GitHub Personal Access Token (input hidden): ")
-
 	tokenBytes, err := term.ReadPassword(int(os.Stdin.Fd()))
 	fmt.Println()
 
@@ -278,7 +354,6 @@ func readInstallToken() (string, error) {
 
 	token := string(bytes.TrimSpace(tokenBytes))
 
-	// Clear the byte buffer returned by ReadPassword.
 	for i := range tokenBytes {
 		tokenBytes[i] = 0
 	}
