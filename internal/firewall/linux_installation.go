@@ -79,14 +79,6 @@ func prepareDetectedLinuxFirewall(
 			)
 		}
 
-		if err := validateNFTablesPreparation(ctx, runner); err != nil {
-			return "", fmt.Errorf(
-				"validate %s infrastructure: %w",
-				manager,
-				err,
-			)
-		}
-
 	case LinuxFirewallIPTables:
 		if err := prepareIPTablesFirewall(
 			ctx,

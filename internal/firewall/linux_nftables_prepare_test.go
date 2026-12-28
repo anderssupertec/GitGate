@@ -215,6 +215,38 @@ func TestPrepareNFTablesFirewallIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestPrepareNFTablesFirewallAcceptsDropPolicy(t *testing.T) {
+	runner := newMockNFTablesPrepareRunner()
+	prepareMockNFTablesRunner(runner)
+
+	runner.outputs[nftablesCallKey(
+		"list",
+		"tables",
+	)] = "table inet filter\ntable inet gitgate\n"
+
+	runner.outputs[nftablesCallKey(
+		"list",
+		"table",
+		"inet",
+		linuxNFTablesTable,
+	)] = `table inet gitgate {
+	comment "` + linuxNFTablesTableMarker + `"
+	chain input {
+		type filter hook input priority filter; policy drop;
+		comment "` + linuxNFTablesChainMarker + `"
+	}
+}
+`
+
+	err := prepareNFTablesFirewall(
+		context.Background(),
+		runner,
+	)
+	if err != nil {
+		t.Fatalf("prepareNFTablesFirewall() rejected drop policy: %v", err)
+	}
+}
+
 func TestPrepareNFTablesFirewallRejectsUnownedTable(t *testing.T) {
 	runner := newMockNFTablesPrepareRunner()
 
@@ -352,7 +384,7 @@ func TestPrepareNFTablesFirewallRejectsWrongPolicy(t *testing.T) {
 	)] = `table inet gitgate {
 	comment "` + linuxNFTablesTableMarker + `"
 	chain input {
-		type filter hook input priority filter; policy drop;
+		type filter hook input priority filter; policy queue;
 		comment "` + linuxNFTablesChainMarker + `"
 	}
 }
@@ -363,7 +395,7 @@ func TestPrepareNFTablesFirewallRejectsWrongPolicy(t *testing.T) {
 		runner,
 	)
 	if err == nil {
-		t.Fatal("expected error for wrong chain policy")
+		t.Fatal("expected error for unsupported chain policy")
 	}
 }
 

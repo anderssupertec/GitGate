@@ -68,7 +68,7 @@ func prepareNFTablesFirewall(
 		return createNFTablesPreparation(ctx, runner)
 	}
 
-	return validateNFTablesPreparation(ctx, runner)
+	return validateNFTablesPreparationForSecureMode(ctx, runner)
 }
 
 func hasNFTablesTable(output, name string) bool {
@@ -154,11 +154,11 @@ func createNFTablesPreparation(
 		)
 	}
 
-	return validateNFTablesPreparation(ctx, runner)
+	return validateNFTablesPreparationForSecureMode(ctx, runner)
 }
 
-// validateNFTablesPreparation is used by Preserve Mode. It deliberately
-// requires an accept policy.
+// validateNFTablesPreparation is used by Preserve Mode.
+// It deliberately requires an accept policy.
 func validateNFTablesPreparation(
 	ctx context.Context,
 	runner LinuxCommandRunner,
