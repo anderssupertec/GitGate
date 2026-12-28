@@ -20,7 +20,6 @@ func TestValidateRepositoryProvider(t *testing.T) {
 		},
 		{
 			provider: config.RepositoryProviderGitea,
-			wantErr:  "not implemented yet",
 		},
 		{
 			provider: config.RepositoryProviderForgejo,
@@ -64,7 +63,6 @@ func TestValidateRepositoryProvider(t *testing.T) {
 
 func TestNewRepositoryReaderRejectsUnimplementedProviders(t *testing.T) {
 	providers := []string{
-		config.RepositoryProviderGitea,
 		config.RepositoryProviderForgejo,
 		config.RepositoryProviderBitbucket,
 	}
