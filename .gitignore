@@ -25,7 +25,7 @@ coverage.html
 *.local.yml
 *.local.json
 secrets/
-credentials/
+/credentials/
 
 # Runtime state and logs
 /data/

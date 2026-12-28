@@ -10,66 +10,80 @@ import (
 	"strings"
 )
 
-const (
-	GitHubTokenEnvironmentVariable = "GITGATE_GITHUB_TOKEN"
-	defaultGitHubTokenFilePath     = "/etc/gitgate/github.token"
+const defaultGitHubTokenFilePath = "/etc/gitgate/github.token"
+
+var (
+	githubTokenFilePath = defaultGitHubTokenFilePath
+
+	repositoryTokenFilePath = func(provider string) string {
+		if provider == "github" {
+			return githubTokenFilePath
+		}
+		return filepath.Join("/etc/gitgate", provider+".token")
+	}
 )
 
-var githubTokenFilePath = defaultGitHubTokenFilePath
-
-// ReadGitHubToken reads the GitHub token from the process environment
-// or from the protected system credential file.
+// ReadGitHubToken retains compatibility with existing GitHub callers.
 func ReadGitHubToken() (string, error) {
-	token, exists := os.LookupEnv(GitHubTokenEnvironmentVariable)
+	return readRepositoryToken("github")
+}
+
+// WriteGitHubToken retains compatibility with existing GitHub callers.
+func WriteGitHubToken(token string) error {
+	token, err := validateRepositoryToken(token, "input")
+	if err != nil {
+		return err
+	}
+	return writeRepositoryToken("github", token)
+}
+
+func readRepositoryToken(provider string) (string, error) {
+	envName := repositoryTokenEnvironmentVariable(provider)
+	token, exists := os.LookupEnv(envName)
 	if exists {
-		return validateGitHubToken(token, "environment variable")
+		return validateRepositoryToken(token, "environment variable")
 	}
 
-	data, err := os.ReadFile(githubTokenFilePath)
+	filePath := repositoryTokenFilePath(provider)
+	data, err := os.ReadFile(filePath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", fmt.Errorf(
-				"GitHub credential is not configured: set %s or run gitgate install",
-				GitHubTokenEnvironmentVariable,
+				"%s credential is not configured: set %s or run gitgate install",
+				provider,
+				envName,
 			)
 		}
-
-		return "", fmt.Errorf("read GitHub credential file: %w", err)
+		return "", fmt.Errorf("read %s credential file: %w", provider, err)
 	}
 
-	info, err := os.Stat(githubTokenFilePath)
+	info, err := os.Stat(filePath)
 	if err != nil {
-		return "", fmt.Errorf("inspect GitHub credential file: %w", err)
+		return "", fmt.Errorf("inspect %s credential file: %w", provider, err)
 	}
-
 	if info.Mode().Perm()&0077 != 0 {
 		return "", fmt.Errorf(
-			"GitHub credential file %q has insecure permissions %04o; expected 0600",
-			githubTokenFilePath,
+			"%s credential file %q has insecure permissions %04o; expected 0600",
+			provider,
+			filePath,
 			info.Mode().Perm(),
 		)
 	}
 
-	return validateGitHubToken(string(data), "credential file")
+	return validateRepositoryToken(string(data), "credential file")
 }
 
-// WriteGitHubToken stores the token in a root-protected system file.
-// The file is replaced atomically and receives permissions 0600.
-func WriteGitHubToken(token string) error {
-	token, err := validateGitHubToken(token, "input")
-	if err != nil {
-		return err
-	}
-
-	directory := filepath.Dir(githubTokenFilePath)
+func writeRepositoryToken(provider, token string) error {
+	filePath := repositoryTokenFilePath(provider)
+	directory := filepath.Dir(filePath)
 
 	if err := os.MkdirAll(directory, 0700); err != nil {
-		return fmt.Errorf("create GitHub credential directory: %w", err)
+		return fmt.Errorf("create %s credential directory: %w", provider, err)
 	}
 
-	tempFile, err := os.CreateTemp(directory, ".github-token-*")
+	tempFile, err := os.CreateTemp(directory, "."+provider+"-token-*")
 	if err != nil {
-		return fmt.Errorf("create temporary GitHub credential file: %w", err)
+		return fmt.Errorf("create temporary %s credential file: %w", provider, err)
 	}
 
 	tempPath := tempFile.Name()
@@ -77,40 +91,31 @@ func WriteGitHubToken(token string) error {
 
 	if err := tempFile.Chmod(0600); err != nil {
 		_ = tempFile.Close()
-		return fmt.Errorf("set GitHub credential file permissions: %w", err)
+		return fmt.Errorf("set %s credential file permissions: %w", provider, err)
 	}
-
 	if _, err := tempFile.WriteString(token); err != nil {
 		_ = tempFile.Close()
-		return fmt.Errorf("write GitHub credential file: %w", err)
+		return fmt.Errorf("write %s credential file: %w", provider, err)
 	}
-
 	if err := tempFile.Sync(); err != nil {
 		_ = tempFile.Close()
-		return fmt.Errorf("sync GitHub credential file: %w", err)
+		return fmt.Errorf("sync %s credential file: %w", provider, err)
 	}
-
 	if err := tempFile.Close(); err != nil {
-		return fmt.Errorf("close GitHub credential file: %w", err)
+		return fmt.Errorf("close %s credential file: %w", provider, err)
 	}
-
-	if err := os.Rename(tempPath, githubTokenFilePath); err != nil {
-		return fmt.Errorf("install GitHub credential file: %w", err)
+	if err := os.Rename(tempPath, filePath); err != nil {
+		return fmt.Errorf("install %s credential file: %w", provider, err)
 	}
 
 	return nil
 }
 
-func validateGitHubToken(token string, source string) (string, error) {
-	token = strings.TrimSpace(token)
+func repositoryTokenEnvironmentVariable(provider string) string {
+	return "GITGATE_" + strings.ToUpper(provider) + "_TOKEN"
+}
 
-	if token == "" {
-		return "", fmt.Errorf("GitHub credential from %s is empty", source)
-	}
-
-	if strings.ContainsRune(token, '\x00') {
-		return "", fmt.Errorf("GitHub credential from %s contains an invalid character", source)
-	}
-
-	return token, nil
+// validateGitHubToken is retained for compatibility with package tests.
+func validateGitHubToken(token, source string) (string, error) {
+	return validateRepositoryToken(token, source)
 }
