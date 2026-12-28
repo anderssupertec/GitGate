@@ -45,6 +45,12 @@ type PermanentPort struct {
 	Port     uint16
 }
 
+// PolicyRuleRef identifies a rule within a specific firewall profile or chain.
+type PolicyRuleRef struct {
+	ProfileName string
+	RuleID      string
+}
+
 type PolicyRule struct {
 	ID           string
 	Name         string
@@ -79,7 +85,7 @@ type PolicySnapshot struct {
 type SecurePolicyPlan struct {
 	Backend                   string
 	SnapshotCapturedAt        time.Time
-	DisableRuleIDs            []string
+	DisableRules              []PolicyRuleRef
 	SetInboundDefaultBlockFor []string
 	PermanentPorts            []PermanentPort
 }
@@ -263,14 +269,23 @@ func PlanSecurePolicy(
 				)
 			}
 
-			plan.DisableRuleIDs = append(
-				plan.DisableRuleIDs,
-				rule.ID,
+			plan.DisableRules = append(
+				plan.DisableRules,
+				PolicyRuleRef{
+					ProfileName: profile.Name,
+					RuleID:      rule.ID,
+				},
 			)
 		}
 	}
 
-	sort.Strings(plan.DisableRuleIDs)
+	sort.Slice(plan.DisableRules, func(i, j int) bool {
+		if plan.DisableRules[i].ProfileName != plan.DisableRules[j].ProfileName {
+			return plan.DisableRules[i].ProfileName < plan.DisableRules[j].ProfileName
+		}
+		return plan.DisableRules[i].RuleID < plan.DisableRules[j].RuleID
+	})
+
 	sort.Strings(plan.SetInboundDefaultBlockFor)
 
 	return plan, nil
