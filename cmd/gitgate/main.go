@@ -16,7 +16,6 @@ import (
 	"github.com/anderssupertec/GitGate/internal/config"
 	"github.com/anderssupertec/GitGate/internal/domain"
 	"github.com/anderssupertec/GitGate/internal/firewall"
-	"github.com/anderssupertec/GitGate/internal/github"
 	"github.com/anderssupertec/GitGate/internal/health"
 	"github.com/anderssupertec/GitGate/internal/state"
 )
@@ -65,10 +64,6 @@ func runService(configPath string) error {
 		return fmt.Errorf("load configuration: %w", err)
 	}
 
-	if err := validateRepositoryProvider(cfg.EffectiveRepositoryProvider()); err != nil {
-		return err
-	}
-
 	if cfg.FirewallMode != domain.FirewallModePreserve {
 		return fmt.Errorf(
 			"firewall mode %q is not implemented; only preserve mode is currently supported",
@@ -89,13 +84,9 @@ func runService(configPath string) error {
 		Timeout: 30 * time.Second,
 	}
 
-	githubClient, err := github.NewHTTPClientFromCredentialForBranch(
-		cfg.ControlRepo,
-		cfg.Branch,
-		httpClient,
-	)
+	repositoryReader, err := newRepositoryReader(cfg, httpClient)
 	if err != nil {
-		return fmt.Errorf("initialize GitHub client: %w", err)
+		return err
 	}
 
 	fw, err := newFirewallBackend(cfg)
@@ -123,7 +114,7 @@ func runService(configPath string) error {
 	}()
 
 	poller := &app.Poller{
-		Client:       githubClient,
+		Client:       repositoryReader,
 		Store:        store,
 		Firewall:     fw,
 		ServerID:     cfg.ServerID,
