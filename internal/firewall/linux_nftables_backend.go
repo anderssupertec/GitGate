@@ -206,7 +206,7 @@ func (f *NFTablesFirewall) ensurePrepared(
 		)
 	}
 
-	if err := validateNFTablesPreparation(ctx, f.runner); err != nil {
+	if err := validateNFTablesPreparationForSecureMode(ctx, f.runner); err != nil {
 		return fmt.Errorf(
 			"GitGate nftables infrastructure is not prepared: %w",
 			err,
@@ -250,7 +250,7 @@ func makeNFTablesRule(
 
 	if !resource.SourceIP.IsValid() {
 		return nftablesRule{}, errors.New(
-			"firewall resource has an invalid source IP",
+			"firewall source IP has an invalid address",
 		)
 	}
 
@@ -405,15 +405,11 @@ func parseNFTablesRuleHandle(line string) (uint64, error) {
 
 	handle, err := strconv.ParseUint(value, 10, 64)
 	if err != nil {
-		return 0, fmt.Errorf(
-			"invalid nftables rule handle %q: %w",
-			value,
-			err,
-		)
+		return 0, fmt.Errorf("parse nftables handle: %w", err)
 	}
 
 	if handle == 0 {
-		return 0, errors.New("nftables rule handle must be positive")
+		return 0, errors.New("nftables handle must be greater than zero")
 	}
 
 	return handle, nil
