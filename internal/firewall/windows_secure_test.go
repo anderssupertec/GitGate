@@ -35,23 +35,10 @@ func (m *mockWindowsSecureAuditRunner) Run(
 	_ context.Context,
 ) ([]byte, error) {
 	m.calls++
-
 	if m.err != nil {
 		return nil, m.err
 	}
-
-	return []byte(windowsSecureAuditJSON(m.audit)), nil
-}
-
-func windowsSecureAuditJSON(audit WindowsFirewallPolicyAudit) string {
-	data, _ := jsonMarshalWindowsSecureAudit(audit)
-	return string(data)
-}
-
-func jsonMarshalWindowsSecureAudit(
-	audit WindowsFirewallPolicyAudit,
-) ([]byte, error) {
-	return json.Marshal(audit)
+	return json.Marshal(m.audit)
 }
 
 func validWindowsSecureAudit() WindowsFirewallPolicyAudit {
@@ -82,6 +69,26 @@ func validWindowsSecureAudit() WindowsFirewallPolicyAudit {
 	}
 }
 
+func validWindowsSecurePermanentRule() WindowsFirewallAllowRuleAudit {
+	return WindowsFirewallAllowRuleAudit{
+		Name:                  "GitGate-Secure-Permanent-TCP-443",
+		DisplayName:           "GitGate HTTPS",
+		Description:           windowsSecureRuleMarker,
+		PolicyStoreSourceType: "Local",
+		PolicyStoreSource:     "PersistentStore",
+	}
+}
+
+func validWindowsSecureDynamicRule() WindowsFirewallAllowRuleAudit {
+	return WindowsFirewallAllowRuleAudit{
+		Name:                  "GitGate-0123456789abcdef01234567",
+		DisplayName:           "GitGate dynamic rule",
+		Description:           windowsSecureDynamicMarker + strings.Repeat("a", 64),
+		PolicyStoreSourceType: "Local",
+		PolicyStoreSource:     "PersistentStore",
+	}
+}
+
 func TestMakeWindowsSecureRules(t *testing.T) {
 	ports := []WindowsPermanentAllowedPort{
 		{Protocol: domain.ProtocolTCP, Port: 443},
@@ -96,11 +103,9 @@ func TestMakeWindowsSecureRules(t *testing.T) {
 	if len(rules) != 2 {
 		t.Fatalf("rules = %d, want 2", len(rules))
 	}
-
 	if rules[0].Protocol != 6 || rules[0].LocalPort != 443 {
 		t.Errorf("unexpected TCP rule: %+v", rules[0])
 	}
-
 	if rules[1].Protocol != 17 || rules[1].LocalPort != 5353 {
 		t.Errorf("unexpected UDP rule: %+v", rules[1])
 	}
@@ -136,6 +141,89 @@ func TestMakeWindowsSecureRulesRejectsInvalidPorts(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			if _, err := makeWindowsSecureRules(test.ports); err == nil {
 				t.Fatal("expected validation error")
+			}
+		})
+	}
+}
+
+func TestIsWindowsSecureOwnedAllowRule(t *testing.T) {
+	tests := []struct {
+		name string
+		rule WindowsFirewallAllowRuleAudit
+		want bool
+	}{
+		{
+			name: "valid permanent rule",
+			rule: validWindowsSecurePermanentRule(),
+			want: true,
+		},
+		{
+			name: "valid dynamic rule",
+			rule: validWindowsSecureDynamicRule(),
+			want: true,
+		},
+		{
+			name: "foreign rule with GitGate prefix",
+			rule: WindowsFirewallAllowRuleAudit{
+				Name:        "GitGate-AdministratorRule",
+				Description: "Created by administrator",
+			},
+			want: false,
+		},
+		{
+			name: "dynamic rule with missing marker",
+			rule: WindowsFirewallAllowRuleAudit{
+				Name:        "GitGate-0123456789abcdef01234567",
+				Description: "Managed by administrator",
+			},
+			want: false,
+		},
+		{
+			name: "dynamic rule with malformed fingerprint",
+			rule: WindowsFirewallAllowRuleAudit{
+				Name:        "GitGate-0123456789abcdef01234567",
+				Description: windowsSecureDynamicMarker + "not-a-fingerprint",
+			},
+			want: false,
+		},
+		{
+			name: "dynamic rule with malformed name",
+			rule: WindowsFirewallAllowRuleAudit{
+				Name:        "GitGate-not-a-valid-name",
+				Description: windowsSecureDynamicMarker + strings.Repeat("a", 64),
+			},
+			want: false,
+		},
+		{
+			name: "permanent rule with wrong description",
+			rule: WindowsFirewallAllowRuleAudit{
+				Name:        "GitGate-Secure-Permanent-TCP-443",
+				Description: "Managed by administrator",
+			},
+			want: false,
+		},
+		{
+			name: "permanent rule with invalid port",
+			rule: WindowsFirewallAllowRuleAudit{
+				Name:        "GitGate-Secure-Permanent-TCP-0",
+				Description: windowsSecureRuleMarker,
+			},
+			want: false,
+		},
+		{
+			name: "permanent rule with invalid protocol",
+			rule: WindowsFirewallAllowRuleAudit{
+				Name:        "GitGate-Secure-Permanent-ICMP-443",
+				Description: windowsSecureRuleMarker,
+			},
+			want: false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := isWindowsSecureOwnedAllowRule(test.rule); got != test.want {
+				t.Errorf("isWindowsSecureOwnedAllowRule() = %v, want %v", got, test.want)
 			}
 		})
 	}
@@ -222,22 +310,46 @@ func TestValidateWindowsSecurePreconditionsAcceptsLocalRules(t *testing.T) {
 func TestValidateWindowsSecureResult(t *testing.T) {
 	audit := validWindowsSecureAudit()
 	audit.AllowRules = []WindowsFirewallAllowRuleAudit{
+		validWindowsSecurePermanentRule(),
+		validWindowsSecureDynamicRule(),
+	}
+
+	if err := validateWindowsSecureResult(audit); err != nil {
+		t.Fatalf("validateWindowsSecureResult() error = %v", err)
+	}
+}
+
+func TestValidateWindowsSecureResultRejectsUnownedGitGatePrefix(t *testing.T) {
+	audit := validWindowsSecureAudit()
+	audit.AllowRules = []WindowsFirewallAllowRuleAudit{
 		{
-			Name:                  "GitGate-Secure-Permanent-TCP-443",
-			DisplayName:           "GitGate HTTPS",
-			PolicyStoreSourceType: "Local",
-			PolicyStoreSource:     "PersistentStore",
-		},
-		{
-			Name:                  "GitGate-123456",
-			DisplayName:           "GitGate dynamic rule",
+			Name:                  "GitGate-FakeRule",
+			DisplayName:           "Fake GitGate rule",
+			Description:           "Created by administrator",
 			PolicyStoreSourceType: "Local",
 			PolicyStoreSource:     "PersistentStore",
 		},
 	}
 
-	if err := validateWindowsSecureResult(audit); err != nil {
-		t.Fatalf("validateWindowsSecureResult() error = %v", err)
+	if err := validateWindowsSecureResult(audit); err == nil {
+		t.Fatal("expected error for unowned GitGate-prefixed rule")
+	}
+}
+
+func TestValidateWindowsSecureResultRejectsUnownedDynamicRule(t *testing.T) {
+	audit := validWindowsSecureAudit()
+	audit.AllowRules = []WindowsFirewallAllowRuleAudit{
+		{
+			Name:                  "GitGate-0123456789abcdef01234567",
+			DisplayName:           "Forged dynamic rule",
+			Description:           "Managed by administrator",
+			PolicyStoreSourceType: "Local",
+			PolicyStoreSource:     "PersistentStore",
+		},
+	}
+
+	if err := validateWindowsSecureResult(audit); err == nil {
+		t.Fatal("expected error for dynamic rule with invalid ownership marker")
 	}
 }
 
@@ -265,9 +377,19 @@ func TestValidateWindowsSecureResultRejectsDisabledProfile(t *testing.T) {
 	}
 }
 
+func TestValidateWindowsSecureResultRejectsUnexpectedRuleSource(t *testing.T) {
+	audit := validWindowsSecureAudit()
+	rule := validWindowsSecurePermanentRule()
+	rule.PolicyStoreSourceType = "GroupPolicy"
+	audit.AllowRules = []WindowsFirewallAllowRuleAudit{rule}
+
+	if err := validateWindowsSecureResult(audit); err == nil {
+		t.Fatal("expected error for GitGate rule from unexpected source")
+	}
+}
+
 func TestApplyWindowsSecureFirewall(t *testing.T) {
 	audit := validWindowsSecureAudit()
-
 	runner := &mockWindowsSecureRunner{}
 	auditRunner := &mockWindowsSecureAuditRunner{audit: audit}
 
@@ -288,7 +410,6 @@ func TestApplyWindowsSecureFirewall(t *testing.T) {
 	if runner.calls != 1 {
 		t.Errorf("apply runner calls = %d, want 1", runner.calls)
 	}
-
 	if auditRunner.calls != 2 {
 		t.Errorf("audit runner calls = %d, want 2", auditRunner.calls)
 	}
@@ -316,7 +437,6 @@ func TestApplyWindowsSecureFirewallRejectsGPOBeforeApplying(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected Group Policy precondition error")
 	}
-
 	if runner.calls != 0 {
 		t.Errorf("apply runner calls = %d, want 0", runner.calls)
 	}
@@ -338,7 +458,6 @@ func TestApplyWindowsSecureFirewallReturnsApplyError(t *testing.T) {
 	if !errors.Is(err, expected) {
 		t.Fatalf("error = %v, want %v", err, expected)
 	}
-
 	if auditRunner.calls != 1 {
 		t.Errorf("audit calls = %d, want 1", auditRunner.calls)
 	}
@@ -349,12 +468,14 @@ func TestWindowsSecureApplyScriptContainsRequiredOperations(t *testing.T) {
 		"Get-NetFirewallProfile -PolicyStore ActiveStore",
 		"Get-NetFirewallRule -PolicyStore ActiveStore",
 		"Group Policy inbound Allow rule",
+		"Test-GitGateOwnedRule",
+		"Managed by GitGate Secure Mode",
+		"Managed by GitGate; ID=",
 		"Set-NetFirewallRule",
 		"Set-NetFirewallProfile",
 		"-DefaultInboundAction Block",
 		"New-NetFirewallRule",
-		"Get-NetFirewallRule -PolicyStore ActiveStore -Direction Inbound",
-		"Non-GitGate inbound Allow rules remain active",
+		"Unrecognized inbound Allow rules remain active",
 	}
 
 	for _, expected := range required {
