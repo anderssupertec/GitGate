@@ -1,5 +1,12 @@
 ﻿# GitGate local configuration example.
 #
+# Repository provider:
+#   github    - implemented
+#   gitlab    - recognized, not implemented yet
+#   gitea     - recognized, not implemented yet
+#   forgejo   - recognized, not implemented yet
+#   bitbucket - recognized, not implemented yet
+#
 # Linux firewall.backend must match the backend detected and prepared
 # during installation. Supported values:
 #   nftables
@@ -9,10 +16,12 @@
 server:
   id: "550e8400-e29b-41d4-a716-446655440000"
 
-github:
-  repository: "organization/gitgate-control"
-  branch: "main"
-  poll_interval: 30s
+repository:
+  provider: github
+  url: "https://github.com/organization/gitgate-control"
+  branch: main
+
+poll_interval: 30s
 
 access:
   global_max_ttl: 24h

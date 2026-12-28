@@ -1,10 +1,12 @@
 # GitGate
 
-**Lightweight, GitHub-managed temporary firewall access for Linux and Windows servers.**
+**Lightweight, provider-independent temporary firewall access for Linux and Windows servers.**
 
 GitGate is an open-source utility designed to provide temporary network access to trusted users without exposing administrative services permanently to the public Internet.
 
-Access is managed through a private GitHub repository. Users do not need a dedicated client application, and servers do not require an inbound management port.
+GitGate retrieves server inventory, access policies and access events from a private Git repository. Repository access is implemented through a provider abstraction.
+
+The currently implemented provider is GitHub. GitLab, Gitea, Forgejo and Bitbucket are planned providers.
 
 ## Why GitGate?
 
@@ -16,22 +18,40 @@ GitGate addresses this problem with a simple approach:
 - Grant temporary access to trusted users.
 - Restrict each grant to an exact source IP address.
 - Automatically remove access when its time limit expires.
-- Manage access centrally through GitHub.
+- Manage access centrally through a Git repository.
 
 GitGate follows a trusted-user model. It is designed to reduce exposure to external threats, not to provide a comprehensive Zero Trust security platform.
 
 ## How It Works
 
-1. An administrator or trusted user creates an access event in the organization's private GitHub control repository.
+1. An administrator or trusted user creates an access event in the organization's private control repository.
 2. GitGate periodically checks the repository for new events.
 3. The server validates the event and resolves its target servers.
 4. Accepted grants are stored in a local persistent ledger.
 5. GitGate applies the corresponding temporary firewall permissions.
 6. Permissions expire automatically according to their original expiration timestamps.
 
-GitHub is used to distribute new configuration and access events. The local ledger remains authoritative for grants already accepted by a server.
+The repository distributes new configuration and access events. The local ledger remains authoritative for grants already accepted by a server.
 
-Communication with GitHub uses outbound HTTPS.
+Communication with the repository provider uses outbound HTTPS.
+
+## Repository Providers
+
+GitGate uses a provider-independent repository interface.
+
+The intended supported providers are:
+
+| Provider | Status |
+|---|---|
+| GitHub | Implemented |
+| GitLab, including Self-Managed | Planned |
+| Gitea | Planned |
+| Forgejo | Planned |
+| Bitbucket | Planned |
+
+The configuration layer recognizes all five provider identifiers. Recognition does not mean that a provider is operational: currently, the service can initialize only the GitHub provider.
+
+Provider-specific API and authentication logic is kept separate from application and domain logic.
 
 ## Key Design Principles
 
@@ -41,6 +61,7 @@ Communication with GitHub uses outbound HTTPS.
 - **Persistent state** — accepted grants survive service restarts.
 - **Consistent configuration** — each polling cycle uses one Git commit snapshot.
 - **Safe recovery** — software recovery must never recreate grants or extend their lifetime.
+- **Provider independence** — application logic does not depend on a specific Git hosting platform.
 - **No management port** — no inbound API or web interface is required.
 
 ## Architecture
@@ -49,7 +70,7 @@ GitGate is designed around two independent services:
 
 | Component | Responsibility | Status |
 |---|---|---|
-| GitGate | GitHub polling, event validation, access lifecycle and firewall reconciliation | Implemented |
+| GitGate | Repository polling, event validation, access lifecycle and firewall reconciliation | Implemented |
 | GitGateHealth | Health monitoring and controlled software recovery | Planned |
 
 Both components are intended to use a shared Go codebase where appropriate.
@@ -66,7 +87,7 @@ Preserves the administrator's existing firewall policy and manages only GitGate-
 
 This mode does not guarantee that unrelated inbound ports are closed. Existing administrator firewall rules remain effective.
 
-<badge color="success">Implemented</badge>
+**Status: Implemented.**
 
 ### Secure
 
@@ -74,7 +95,7 @@ Establishes a controlled inbound default-deny policy, retaining explicitly selec
 
 Secure mode requires inspection, backup, controlled migration and verification of the effective firewall policy.
 
-<badge color="warning">Not implemented</badge>
+**Status: Not implemented.**
 
 The current application runtime supports Preserve mode only.
 
@@ -125,26 +146,56 @@ The command does not install the GitGate executable, create system users, config
 
 A sample local configuration is provided in [`config.example.yaml`](config.example.yaml).
 
-Important settings include:
+The provider-neutral configuration format is:
+
+    server:
+      id: "550e8400-e29b-41d4-a716-446655440000"
+
+    repository:
+      provider: github
+      url: "https://github.com/organization/gitgate-control"
+      branch: main
+
+    poll_interval: 30s
+
+    access:
+      global_max_ttl: 24h
+
+    firewall:
+      mode: preserve
+      backend: nftables
+
+    state:
+      path: "/var/lib/gitgate/state.jsonl"
+
+Important settings:
 
 - `server.id` — stable UUIDv4 identifying the local server.
-- `github.repository` — private control repository in `owner/repository` format.
-- `github.branch` — branch containing the control configuration.
-- `github.poll_interval` — GitHub polling interval.
+- `repository.provider` — repository provider identifier.
+- `repository.url` — URL of the private control repository.
+- `repository.branch` — branch containing the control configuration.
+- `poll_interval` — repository polling interval.
 - `access.global_max_ttl` — local maximum grant duration.
 - `firewall.mode` — currently `preserve`.
 - `firewall.backend` — Linux backend selection: `nftables`, `iptables` or `iptables-nft`.
 - `state.path` — local persistent state file.
 
+Currently, `repository.provider: github` is the only operational provider. Other provider identifiers are accepted by configuration validation but rejected during provider initialization because their implementations are not yet available.
+
+The configuration loader temporarily retains support for the legacy GitHub configuration format:
+
+    github:
+      repository: "organization/gitgate-control"
+      branch: main
+      poll_interval: 30s
+
+New and legacy repository settings must not be mixed in the same configuration.
+
 The Linux backend must match the firewall infrastructure prepared on the server.
 
-Linux requires an explicit backend selection at application startup.
+## Control Repository
 
-The `gitgate install` command can detect and save the selected backend.
-
-## GitHub Control Repository
-
-Each organization maintains one private GitHub repository for its GitGate configuration.
+Each organization maintains one private control repository for its GitGate configuration.
 
 A typical repository layout:
 
@@ -159,6 +210,10 @@ A typical repository layout:
 The control repository contains server inventory, access policies and access events.
 
 The public GitGate source repository and the organization's private control repository serve different purposes.
+
+The exact API and authentication requirements depend on the configured repository provider.
+
+At present, the GitHub implementation uses GitHub repository access. Other providers will receive their own provider-specific implementations.
 
 ### Server Inventory
 
@@ -196,7 +251,7 @@ Supported operations include:
 
 The local state store uses an append-only JSONL ledger.
 
-Grant expiration is based on the original accepted expiration timestamp. Restarting the application or polling GitHub does not extend an existing grant.
+Grant expiration is based on the original accepted expiration timestamp. Restarting the application or polling the repository does not extend an existing grant.
 
 If firewall removal fails during revocation, the grant remains `revocation_pending`. The application retries removal during a subsequent polling cycle.
 
@@ -253,6 +308,10 @@ It manages only the permissions required by accepted temporary grants.
 
 Firewall behavior is also affected by administrator-owned policies and other filtering chains on the host.
 
+Repository credentials must be stored using platform-appropriate secure mechanisms. They must not appear in logs, command-line arguments or diagnostic output.
+
+The planned provider implementations must preserve the same application-level security requirements while using provider-specific authentication and API mechanisms.
+
 ## Build
 
 The project uses Go modules and declares Go 1.25.0.
@@ -300,13 +359,18 @@ The following functionality is not yet implemented:
 - Uninstaller.
 - systemd service installation and management.
 - Windows service registration.
-- Interactive GitHub credential configuration.
+- Provider-independent interactive installation.
+- Two-token installation and runtime credential workflow.
 - Automatic server registration in the control repository.
 - Ansible deployment.
 - Automated application upgrades.
 - Separate GitGateHealth executable.
 - Secure firewall mode.
 - Firewall backup and restoration workflow.
+- GitLab provider.
+- Gitea provider.
+- Forgejo provider.
+- Bitbucket provider.
 
 The existing `gitgate install` command prepares Linux firewall infrastructure and saves the detected backend. It is not a complete operating-system installation workflow.
 
@@ -328,7 +392,9 @@ GitGate is under active development.
 The current implementation provides:
 
 - YAML configuration loading and validation.
+- Provider-independent repository reader interface.
 - GitHub repository integration.
+- GitHub repository provider factory integration.
 - Server inventory validation.
 - Server identity based on UUIDv4.
 - Access event processing.
@@ -344,7 +410,9 @@ The current implementation provides:
 - Linux installation preparation CLI.
 - Configuration persistence of the detected Linux backend.
 
-Complete installers, service lifecycle management, Secure mode, health monitoring and automated release packaging remain future work.
+The configuration layer recognizes the planned provider identifiers, but only GitHub is currently implemented as a working repository provider.
+
+Complete installers, two-token credential provisioning, service lifecycle management, additional repository providers, Secure mode, health monitoring and automated release packaging remain future work.
 
 ## License
 

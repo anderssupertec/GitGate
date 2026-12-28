@@ -4,27 +4,34 @@
 
 GitGate uses two configuration sources:
 
-1. GitHub repository configuration — server inventory, access policies and user access events.
-2. Local server configuration — server identity, GitHub connection settings and platform-specific settings.
+1. Repository configuration — server inventory, access policies and user access events stored in a Git repository.
+2. Local server configuration — server identity, repository provider settings and platform-specific settings.
 
-GitGate uses two separate GitHub repositories:
+Each organization maintains its own private control repository.
 
-- **Public GitGate repository** — source code, documentation and software releases.
-- **Private control repository** — operational configuration and access management for a specific organization.
+One control repository can manage any number of Linux and Windows servers belonging to that organization.
 
-Each organization using GitGate maintains its own private control repository.
+GitGate accesses the control repository through a Repository Provider. The application uses a provider-independent interface, while each provider handles platform-specific repository access and operations.
 
-One private control repository can manage any number of Linux and Windows servers belonging to that organization.
+The supported provider identifiers are:
 
-GitHub is the source of new configuration and access events.
+- `github`
+- `gitlab`
+- `gitea`
+- `forgejo`
+- `bitbucket`
+
+Currently, only the GitHub provider is implemented. The other provider identifiers are recognized by configuration validation but are rejected during initialization until their implementations are available.
+
+The public GitGate source repository is independent of the organization's private control repository.
 
 The local persistent state is authoritative for grants already accepted by the server.
 
-The running GitGate service uses the configured GitHub token to read repository data. Although the token technically has read/write permissions, the service does not perform repository modifications during normal operation.
+The running GitGate service reads repository data through the configured provider. Normal service operation must not modify repository contents.
 
-Server registration and repository modifications are intended to be performed by the installer or a separate authorized administrative process. Automated registration is not yet implemented.
+Server registration and repository modifications are administrative operations. The provider-independent installation and registration workflow is planned but is not yet implemented.
 
-## 2. GitHub Repository Structure
+## 2. Repository Structure
 
 The recommended private control repository structure is:
 
@@ -41,6 +48,8 @@ All files must be validated before their contents are used.
 A processing cycle must use one consistent Git commit SHA for all configuration and event files.
 
 The public GitGate source repository is independent of this private control repository.
+
+Repository hosting and API-specific behavior are handled by the configured Repository Provider. The application-level configuration and access-management logic must remain provider-independent.
 
 ## 3. Server Inventory
 
@@ -121,9 +130,9 @@ Example:
 The effective maximum duration is the most restrictive applicable limit:
 
 - The global maximum TTL configured locally on the server.
-- The maximum duration defined by the applicable GitHub policy.
+- The maximum duration defined by the applicable repository policy.
 
-A GitHub policy must never override or increase the local global maximum TTL.
+A repository policy must never override or increase the local global maximum TTL.
 
 Additional policy restrictions may be introduced when required, but should remain simple and explicit.
 
@@ -240,7 +249,7 @@ The intended behavior is to establish a controlled inbound default-deny policy.
 
 During installation, the administrator explicitly selects permanent inbound ports that must remain accessible.
 
-All other inbound access is intended to be permitted only through valid GitHub grants with exact source IP restrictions and expiration times.
+All other inbound access is intended to be permitted only through valid repository grants with exact source IP restrictions and expiration times.
 
 The future installer must:
 
@@ -257,7 +266,7 @@ The installer must not report successful Secure mode installation if another fir
 
 ## 7. Local Server Configuration
 
-The local configuration is stored on the server and is not committed to the GitHub repository.
+The local configuration is stored on the server and is not committed to the control repository.
 
 A complete example is provided in the repository as `config.example.yaml`.
 
@@ -266,10 +275,12 @@ Example:
     server:
       id: "550e8400-e29b-41d4-a716-446655440000"
 
-    github:
-      repository: "organization/gitgate-control"
-      branch: "main"
-      poll_interval: 30s
+    repository:
+      provider: github
+      url: "https://github.com/organization/gitgate-control"
+      branch: main
+
+    poll_interval: 30s
 
     access:
       global_max_ttl: 24h
@@ -281,7 +292,9 @@ Example:
     state:
       path: "/var/lib/gitgate/state.jsonl"
 
-The example uses native nftables. On another Linux installation, `firewall.backend` must match the backend detected and prepared for that server.
+The example uses the GitHub provider because it is currently the only implemented provider.
+
+On another Linux installation, `firewall.backend` must match the backend detected and prepared for that server.
 
 Supported Linux backend values:
 
@@ -297,36 +310,44 @@ The local server ID must match the corresponding inventory entry.
 
 A mismatch must be reported and must not be silently corrected by generating a new identity.
 
-### 7.2 GitHub Settings
+### 7.2 Repository Provider Settings
 
-The configuration identifies the private control repository and branch used by GitGate.
+The `repository` section identifies the provider, control repository URL and branch used by GitGate.
 
-The GitHub token must have access only to the intended control repository.
+Example:
 
-The token requires:
+    repository:
+      provider: github
+      url: "https://github.com/organization/gitgate-control"
+      branch: main
 
-- Contents: Read and write.
-- Metadata: Read-only.
+The provider identifier selects the repository integration.
 
-The token is used by the running service for reading repository data. The service must not modify repository contents during normal operation.
+The repository URL must identify the intended control repository. Credentials must not be embedded in the URL.
 
-The token must be stored securely using platform-appropriate mechanisms and restricted filesystem permissions.
+The branch identifies the repository branch used for configuration and access events.
 
-The token must not appear in logs, command-line arguments or diagnostic output.
+Currently, only `github` can be initialized successfully. GitLab, Gitea, Forgejo and Bitbucket support will be added through separate provider implementations.
+
+Repository credentials must be stored securely using platform-appropriate mechanisms and restricted filesystem permissions.
+
+Credentials must not appear in logs, command-line arguments or diagnostic output.
+
+The current implementation uses the configured GitHub credential for repository access. The planned two-token installation model is described in Section 11.3 and is not yet implemented.
 
 ### 7.3 Polling Interval
 
-The polling interval controls how frequently GitGate checks GitHub for configuration and new events.
+The polling interval controls how frequently GitGate checks the configured repository for configuration and new events.
 
 Polling must not extend the TTL of previously accepted grants.
 
-Temporary GitHub communication errors are handled through ordinary request retries. Existing accepted grants continue to be managed using the local ledger.
+Temporary repository communication errors are handled through ordinary request retries. Existing accepted grants continue to be managed using the local ledger.
 
 ### 7.4 Global Maximum TTL
 
 The global maximum TTL is a local security limit.
 
-No GitHub policy or event can increase it.
+No repository policy or event can increase it.
 
 The configured value must be greater than zero.
 
@@ -425,7 +446,7 @@ These backup and restoration requirements apply to the planned Secure mode. They
 
 ## 9. Local Persistent State
 
-GitGate maintains local persistent state independently of GitHub.
+GitGate maintains local persistent state independently of the control repository.
 
 The state includes:
 
@@ -454,14 +475,25 @@ Validation includes:
 - YAML syntax and structure.
 - Required fields.
 - UUIDv4 format.
-- Control repository format.
-- GitHub branch.
+- Repository provider identifier.
+- Repository URL format.
+- Repository branch.
 - Polling interval.
 - Global maximum TTL.
 - Firewall mode.
 - Linux firewall backend selection.
 - Permanent allowed port definitions.
 - State file path.
+
+The configuration loader recognizes the provider identifiers `github`, `gitlab`, `gitea`, `forgejo` and `bitbucket`.
+
+Recognizing a provider identifier during configuration validation does not mean that its integration is implemented. Application initialization must fail clearly when a configured provider has no implementation.
+
+Currently, only the GitHub provider is operational.
+
+For GitHub, the repository URL must identify a valid repository path. For other providers, provider-specific validation may be added when their implementations are introduced.
+
+Legacy GitHub configuration remains supported for backward compatibility. New provider-neutral settings and legacy GitHub settings must not be mixed in the same configuration.
 
 Unknown YAML fields and multiple YAML documents are rejected.
 
@@ -477,47 +509,73 @@ Server registration is intended to be performed by the installer during initial 
 
 Each organization uses one private control repository for all its GitGate servers.
 
-Registration requires a GitHub Fine-grained Personal Access Token (PAT) with access restricted to that repository.
+The registration workflow must be provider-independent at the application level. Provider-specific authentication, repository permissions and file update operations are handled by the selected Repository Provider.
 
 The installer and automated registration workflow are not yet implemented.
+
+The initial implementation will use the GitHub provider. Other providers will receive equivalent registration workflows when their provider implementations are added.
 
 ### 11.1 Manual Registration
 
 The planned interactive installation process must:
 
-1. Enter the exact URL of the private control repository.
-2. Validate the repository address.
-3. Open the GitHub token creation page in a browser, with the token name and available settings prefilled where supported.
-4. Select the intended private repository and verify the requested permissions.
-5. Generate the token on GitHub.
-6. Accept the token through a hidden input field.
-
-The installer must validate the token and verify that it can access and modify the intended repository.
+1. Select the repository provider.
+2. Enter the exact URL of the private control repository.
+3. Validate the repository address.
+4. Open the provider's token creation page in a browser, with available settings prefilled where supported.
+5. Select the intended repository and verify the requested permissions.
+6. Generate the bootstrap token.
+7. Accept the token through a hidden input field.
+8. Validate the token and verify that it can perform the required registration operations.
 
 The installer must not continue registration if the token is invalid or has insufficient permissions.
 
+For the initial GitHub implementation, the installer will use a GitHub Fine-grained Personal Access Token (PAT) restricted to the intended control repository.
+
+Equivalent provider-specific instructions will be documented as additional providers are implemented.
+
 ### 11.2 Ansible Registration
 
-For automated deployment, the repository URL and GitHub token are supplied through Ansible variables protected by Ansible Vault.
+For automated deployment, the repository URL and bootstrap token are supplied through Ansible variables protected by Ansible Vault.
 
 The token must not be exposed in plaintext inventory files, logs or command-line arguments.
 
 The Ansible installation process must perform the same registration and validation steps as interactive installation without requiring manual interaction.
 
-### 11.3 Registration Token
+The workflow must preserve an existing server ID during redeployment.
 
-GitGate 1.0 is designed to use one Fine-grained PAT for registration and subsequent service operation.
+### 11.3 Bootstrap and Runtime Tokens
 
-Required permissions:
+The target installation architecture uses two separate credentials with different responsibilities.
 
-- Contents: Read and write.
-- Metadata: Read-only.
+**Bootstrap token**
 
-The token is restricted to the organization's private control repository.
+The bootstrap token is used by the installer or authorized registration process.
 
-The token is stored locally with appropriate operating-system permissions.
+It must have the permissions required to:
 
-Although the token technically has write permission, the running GitGate service uses it only for repository reading and does not perform repository modifications during normal operation.
+- Validate access to the control repository.
+- Read the current repository configuration.
+- Register the server in the inventory.
+- Commit the registration changes.
+
+The bootstrap token is used during installation and registration. It must not be used by the running GitGate service.
+
+**Runtime token**
+
+The runtime token is used by the GitGate service after installation.
+
+It must have read-only access to the control repository and must not be able to modify repository contents.
+
+The runtime token is stored locally with appropriate operating-system permissions and is used for normal repository polling.
+
+**Implementation status**
+
+The two-token workflow is the agreed target architecture but is not yet implemented.
+
+The current implementation still uses the configured GitHub credential for repository access. The installer, bootstrap-token provisioning and separate runtime-token provisioning remain future work.
+
+The implementation must not describe the two-token workflow as operational until token creation, storage, validation, rotation and service usage are implemented and tested.
 
 ### 11.4 Inventory Registration
 
@@ -527,7 +585,7 @@ The planned registration process must:
 2. Preserve an existing ID during redeployment.
 3. Read the current `inventory.yaml`.
 4. Add the server entry without modifying existing server entries.
-5. Commit the updated inventory to GitHub.
+5. Commit the updated inventory to the configured repository.
 6. Verify successful registration.
 7. Complete local configuration and service installation.
 
@@ -535,11 +593,13 @@ Registration must be idempotent: repeating it must not create duplicate server i
 
 ### 11.5 Concurrent Registration
 
-Multiple servers may be registered simultaneously in the same private control repository.
+Multiple servers may be registered simultaneously in the same control repository.
 
-GitHub file updates must use the current file SHA to prevent overwriting concurrent changes.
+Repository updates must use the provider's concurrency mechanism to prevent overwriting concurrent changes.
 
-If an update fails because the file has changed:
+For Git-based providers, this normally means using the current file or commit revision when updating repository content. The GitHub implementation uses the current file SHA.
+
+If an update fails because the file or repository revision has changed:
 
 1. Re-read the latest `inventory.yaml`.
 2. Verify that the server ID has not already been registered.
@@ -550,6 +610,8 @@ If an update fails because the file has changed:
 Retries must be bounded.
 
 A successful registration must never overwrite or remove registrations created by other concurrent installation processes.
+
+Provider-specific concurrency behavior must be implemented and tested in the corresponding provider.
 
 ### 11.6 Uninstallation and Registration Retention
 
