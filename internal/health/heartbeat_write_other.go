@@ -1,4 +1,4 @@
-//go:build !linux
+//go:build !linux && !windows
 
 package health
 
@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 )
 
-// writeHeartbeatAtPlatform preserves the existing path-based implementation
-// on platforms that do not provide the Linux directory-FD implementation.
+// writeHeartbeatAtPlatform preserves the path-based implementation on
+// platforms that do not provide a dedicated directory-handle implementation.
 func writeHeartbeatAtPlatform(
 	heartbeatPath string,
 	data []byte,
