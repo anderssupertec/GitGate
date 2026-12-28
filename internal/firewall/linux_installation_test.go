@@ -171,17 +171,16 @@ func TestPrepareDetectedLinuxFirewallNativeNFTables(t *testing.T) {
 		t.Fatal("GitGate nftables table was not created")
 	}
 
+	calls := make([]nftablesCommandCall, 0, len(runner.calls))
+	for _, call := range runner.calls {
+		calls = append(calls, nftablesCommandCall{
+			command: call.command,
+			args:    call.args,
+		})
+	}
+
 	if !hasNFTablesCall(
-		func() []nftablesCommandCall {
-			calls := make([]nftablesCommandCall, 0, len(runner.calls))
-			for _, call := range runner.calls {
-				calls = append(calls, nftablesCommandCall{
-					command: call.command,
-					args:    call.args,
-				})
-			}
-			return calls
-		}(),
+		calls,
 		"add",
 		"chain",
 		"inet",
@@ -209,19 +208,23 @@ func TestPrepareDetectedLinuxFirewallNativeNFTables(t *testing.T) {
 
 func TestPrepareDetectedLinuxFirewallIPTables(t *testing.T) {
 	tests := []struct {
-		name    string
-		manager LinuxFirewallManager
-		version string
+		name         string
+		manager      LinuxFirewallManager
+		version      string
+		wantNFT      bool
+		wantIPTables bool
 	}{
 		{
-			name:    "legacy",
-			manager: LinuxFirewallIPTables,
-			version: "iptables v1.8.10 (legacy)",
+			name:         "legacy",
+			manager:      LinuxFirewallIPTables,
+			version:      "iptables v1.8.10 (legacy)",
+			wantIPTables: true,
 		},
 		{
 			name:    "nf_tables",
 			manager: LinuxFirewallIPTablesNFT,
 			version: "iptables v1.8.10 (nf_tables)",
+			wantNFT: true,
 		},
 	}
 
@@ -255,14 +258,70 @@ func TestPrepareDetectedLinuxFirewallIPTables(t *testing.T) {
 				)
 			}
 
-			for _, command := range []string{
-				"iptables",
-				"ip6tables",
-			} {
-				if !runner.preparedIP[command] {
-					t.Errorf(
-						"%s GitGate infrastructure was not prepared",
-						command,
+			if test.wantNFT && !runner.nftTableExists {
+				t.Fatal("GitGate nftables table was not created")
+			}
+
+			if test.wantIPTables {
+				for _, command := range []string{
+					"iptables",
+					"ip6tables",
+				} {
+					if !runner.preparedIP[command] {
+						t.Errorf(
+							"%s GitGate infrastructure was not prepared",
+							command,
+						)
+					}
+				}
+			}
+
+			if test.wantNFT {
+				for _, command := range []string{
+					"iptables",
+					"ip6tables",
+				} {
+					if runner.preparedIP[command] {
+						t.Errorf(
+							"%s was unexpectedly used to prepare iptables-nft",
+							command,
+						)
+					}
+				}
+
+				calls := make([]nftablesCommandCall, 0, len(runner.calls))
+				for _, call := range runner.calls {
+					calls = append(calls, nftablesCommandCall{
+						command: call.command,
+						args:    call.args,
+					})
+				}
+
+				if !hasNFTablesCall(
+					calls,
+					"add",
+					"chain",
+					"inet",
+					linuxNFTablesTable,
+					linuxNFTablesChain,
+					"{",
+					"type",
+					"filter",
+					"hook",
+					"input",
+					"priority",
+					"filter",
+					";",
+					"policy",
+					"accept",
+					";",
+					"comment",
+					`"`+linuxNFTablesChainMarker+`"`,
+					";",
+					"}",
+				) {
+					t.Fatal(
+						"iptables-nft GitGate input chain was not created through nft",
 					)
 				}
 			}

@@ -12,10 +12,7 @@ var ErrUnsupportedLinuxFirewallInstallation = errors.New(
 )
 
 // PrepareDetectedLinuxFirewall detects the active Linux packet-filtering
-// backend, prepares GitGate-owned firewall infrastructure and validates it.
-//
-// It never flushes the firewall ruleset or modifies unrelated firewall
-// objects. The returned manager must be persisted in the local configuration.
+// backend and prepares GitGate-owned infrastructure.
 func PrepareDetectedLinuxFirewall(
 	ctx context.Context,
 ) (LinuxFirewallManager, error) {
@@ -64,22 +61,33 @@ func prepareDetectedLinuxFirewall(
 	manager := detection.Active[0]
 
 	switch manager {
-	case LinuxFirewallNFTables:
+	case LinuxFirewallNFTables, LinuxFirewallIPTablesNFT:
+		if manager == LinuxFirewallIPTablesNFT {
+			if err := validateIPTablesNFTFrontends(ctx, runner); err != nil {
+				return "", fmt.Errorf(
+					"validate iptables-nft frontends: %w",
+					err,
+				)
+			}
+		}
+
 		if err := prepareNFTablesFirewall(ctx, runner); err != nil {
 			return "", fmt.Errorf(
-				"prepare native nftables infrastructure: %w",
+				"prepare %s infrastructure: %w",
+				manager,
 				err,
 			)
 		}
 
 		if err := validateNFTablesPreparation(ctx, runner); err != nil {
 			return "", fmt.Errorf(
-				"validate native nftables infrastructure: %w",
+				"validate %s infrastructure: %w",
+				manager,
 				err,
 			)
 		}
 
-	case LinuxFirewallIPTables, LinuxFirewallIPTablesNFT:
+	case LinuxFirewallIPTables:
 		if err := prepareIPTablesFirewall(
 			ctx,
 			manager,

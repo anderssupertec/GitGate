@@ -215,13 +215,7 @@ func newFirewallBackend(
 
 		switch cfg.LinuxFirewallBackend {
 		case config.LinuxFirewallBackendNFTables:
-			nftables, err := firewall.NewNFTablesFirewall()
-			if err != nil {
-				return nil, err
-			}
-
-			fw = nftables
-			log.Printf("Using configured native nftables backend")
+			manager = firewall.LinuxFirewallNFTables
 
 		case config.LinuxFirewallBackendIPTables:
 			manager = firewall.LinuxFirewallIPTables
@@ -245,7 +239,18 @@ func newFirewallBackend(
 			)
 		}
 
-		if manager != "" {
+		switch manager {
+		case firewall.LinuxFirewallNFTables,
+			firewall.LinuxFirewallIPTablesNFT:
+
+			nftables, err := firewall.NewNFTablesFirewall()
+			if err != nil {
+				return nil, err
+			}
+
+			fw = nftables
+
+		case firewall.LinuxFirewallIPTables:
 			iptables, err := firewall.NewIPTablesFirewall(manager)
 			if err != nil {
 				return nil, err
@@ -253,8 +258,9 @@ func newFirewallBackend(
 
 			fw = iptables
 
-			log.Printf(
-				"Using configured Linux firewall backend %q",
+		default:
+			return nil, fmt.Errorf(
+				"unsupported Linux firewall backend %q",
 				manager,
 			)
 		}
@@ -263,17 +269,19 @@ func newFirewallBackend(
 		if !ok {
 			return nil, fmt.Errorf(
 				"configured Linux firewall backend %q does not support validation",
-				cfg.LinuxFirewallBackend,
+				manager,
 			)
 		}
 
 		if err := validator.Validate(context.Background()); err != nil {
 			return nil, fmt.Errorf(
 				"validate configured Linux firewall backend %q: %w",
-				cfg.LinuxFirewallBackend,
+				manager,
 				err,
 			)
 		}
+
+		log.Printf("Using configured Linux firewall backend %q", manager)
 
 		return fw, nil
 
