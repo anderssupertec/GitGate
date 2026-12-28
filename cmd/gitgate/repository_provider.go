@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/anderssupertec/GitGate/internal/config"
+	"github.com/anderssupertec/GitGate/internal/forgejo"
 	"github.com/anderssupertec/GitGate/internal/gitea"
 	"github.com/anderssupertec/GitGate/internal/github"
 	"github.com/anderssupertec/GitGate/internal/gitlab"
@@ -32,7 +33,6 @@ func newRepositoryReader(
 		if err != nil {
 			return nil, fmt.Errorf("initialize GitHub repository provider: %w", err)
 		}
-
 		return reader, nil
 
 	case config.RepositoryProviderGitLab:
@@ -44,7 +44,6 @@ func newRepositoryReader(
 		if err != nil {
 			return nil, fmt.Errorf("initialize GitLab repository provider: %w", err)
 		}
-
 		return reader, nil
 
 	case config.RepositoryProviderGitea:
@@ -56,7 +55,17 @@ func newRepositoryReader(
 		if err != nil {
 			return nil, fmt.Errorf("initialize Gitea repository provider: %w", err)
 		}
+		return reader, nil
 
+	case config.RepositoryProviderForgejo:
+		reader, err := forgejo.NewHTTPClientFromCredentialForBranch(
+			cfg.EffectiveRepositoryURL(),
+			cfg.Branch,
+			httpClient,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("initialize Forgejo repository provider: %w", err)
+		}
 		return reader, nil
 
 	default:
@@ -71,11 +80,11 @@ func validateRepositoryProvider(provider string) error {
 	switch provider {
 	case config.RepositoryProviderGitHub,
 		config.RepositoryProviderGitLab,
-		config.RepositoryProviderGitea:
+		config.RepositoryProviderGitea,
+		config.RepositoryProviderForgejo:
 		return nil
 
-	case config.RepositoryProviderForgejo,
-		config.RepositoryProviderBitbucket:
+	case config.RepositoryProviderBitbucket:
 		return fmt.Errorf(
 			"repository provider %q is not implemented yet",
 			provider,
