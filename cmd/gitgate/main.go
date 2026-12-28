@@ -37,8 +37,15 @@ func main() {
 }
 
 func run() error {
-	if len(os.Args) > 1 && os.Args[1] == "install" {
-		return runInstallCommand(os.Args[2:])
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "install":
+			return runInstallCommand(os.Args[2:])
+		case "service":
+			return runWindowsServiceCommand(os.Args[2:], false)
+		case "health-service":
+			return runWindowsServiceCommand(os.Args[2:], true)
+		}
 	}
 
 	flags := flag.NewFlagSet("gitgate", flag.ContinueOnError)
@@ -56,18 +63,22 @@ func run() error {
 Usage:
   gitgate [options]
   gitgate install [options]
+  gitgate service [options]
+  gitgate health-service [options]
 
-Service options:`)
+Commands:
+  install          Prepare a GitGate installation
+  service          Run the main GitGate Windows service
+  health-service   Run the independent GitGateHealth Windows service
+
+Options:`)
 		flags.PrintDefaults()
 		fmt.Fprintln(flags.Output(), `
-Commands:
-  install    Prepare a GitGate installation
-
 Examples:
   gitgate --config /etc/gitgate/gitgate.yaml
   gitgate install --help
-  gitgate install --firewall-mode preserve ...
-  gitgate install --firewall-mode secure --permanent-allowed-ports 22/tcp,443/tcp ...`)
+  gitgate service --config "C:\ProgramData\GitGate\gitgate.yaml"
+  gitgate health-service --config "C:\ProgramData\GitGate\gitgate.yaml"`)
 	}
 
 	if err := flags.Parse(os.Args[1:]); err != nil {
@@ -84,7 +95,73 @@ Examples:
 	return runService(*configPath)
 }
 
+func runWindowsServiceCommand(args []string, healthService bool) error {
+	if runtime.GOOS != "windows" {
+		return fmt.Errorf("Windows services are supported only on Windows")
+	}
+
+	name := "GitGate"
+	if healthService {
+		name = "GitGateHealth"
+	}
+
+	flags := flag.NewFlagSet(name, flag.ContinueOnError)
+	flags.SetOutput(os.Stdout)
+
+	configPath := flags.String(
+		"config",
+		"gitgate.yaml",
+		"path to GitGate YAML configuration",
+	)
+
+	flags.Usage = func() {
+		fmt.Fprintf(flags.Output(), `Usage:
+  gitgate %s [options]
+
+Options:
+`, map[bool]string{
+			true:  "health-service",
+			false: "service",
+		}[healthService])
+		flags.PrintDefaults()
+	}
+
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+
+	if flags.NArg() != 0 {
+		return fmt.Errorf("unexpected arguments: %v", flags.Args())
+	}
+
+	absoluteConfigPath, err := filepath.Abs(*configPath)
+	if err != nil {
+		return fmt.Errorf("resolve configuration path: %w", err)
+	}
+
+	return runWindowsService(name, func(ctx context.Context) error {
+		if healthService {
+			return runWindowsHealthService(ctx, absoluteConfigPath)
+		}
+
+		return runServiceContext(ctx, absoluteConfigPath)
+	})
+}
+
 func runService(configPath string) error {
+	ctx, stop := signal.NotifyContext(
+		context.Background(),
+		os.Interrupt,
+	)
+	defer stop()
+
+	return runServiceContext(ctx, configPath)
+}
+
+func runServiceContext(ctx context.Context, configPath string) error {
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		return fmt.Errorf("load configuration: %w", err)
@@ -148,7 +225,7 @@ func runService(configPath string) error {
 			)
 
 			if err := firewall.ApplyLinuxSecureFirewall(
-				context.Background(),
+				ctx,
 				manager,
 				ports,
 			); err != nil {
@@ -176,11 +253,11 @@ func runService(configPath string) error {
 			}
 
 			log.Printf(
-				"WARNING: Windows Secure Mode will apply a default-deny inbound firewall policy. Existing inbound Allow rules may be disabled. Ensure management ports are included in permanent_allowed_ports.",
+				"WARNING: Windows Secure Mode will apply a default-deny inbound firewall policy. Ensure required management ports are included in permanent_allowed_ports.",
 			)
 
 			if err := firewall.ApplyWindowsSecureFirewall(
-				context.Background(),
+				ctx,
 				ports,
 			); err != nil {
 				return fmt.Errorf("apply Windows Secure Mode firewall policy: %w", err)
@@ -218,12 +295,6 @@ func runService(configPath string) error {
 		ServerID:     cfg.ServerID,
 		GlobalMaxTTL: cfg.GlobalMaxTTL,
 	}
-
-	ctx, stop := signal.NotifyContext(
-		context.Background(),
-		os.Interrupt,
-	)
-	defer stop()
 
 	heartbeatPath := cfg.EffectiveHeartbeatPath()
 
