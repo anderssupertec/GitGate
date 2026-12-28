@@ -65,6 +65,10 @@ func runService(configPath string) error {
 		return fmt.Errorf("load configuration: %w", err)
 	}
 
+	if err := validateRepositoryProvider(cfg.EffectiveRepositoryProvider()); err != nil {
+		return err
+	}
+
 	if cfg.FirewallMode != domain.FirewallModePreserve {
 		return fmt.Errorf(
 			"firewall mode %q is not implemented; only preserve mode is currently supported",
@@ -73,8 +77,9 @@ func runService(configPath string) error {
 	}
 
 	log.Printf(
-		"Starting GitGate: repository=%s branch=%s server_id=%s global_max_ttl=%s",
-		cfg.ControlRepo,
+		"Starting GitGate: provider=%s repository=%s branch=%s server_id=%s global_max_ttl=%s",
+		cfg.EffectiveRepositoryProvider(),
+		cfg.EffectiveRepositoryURL(),
 		cfg.Branch,
 		cfg.ServerID,
 		cfg.GlobalMaxTTL,

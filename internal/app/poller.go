@@ -10,12 +10,12 @@ import (
 	"github.com/anderssupertec/GitGate/internal/access"
 	"github.com/anderssupertec/GitGate/internal/domain"
 	"github.com/anderssupertec/GitGate/internal/firewall"
-	"github.com/anderssupertec/GitGate/internal/github"
+	"github.com/anderssupertec/GitGate/internal/repository"
 	"github.com/anderssupertec/GitGate/internal/state"
 )
 
 type Poller struct {
-	Client       github.Client
+	Client       repository.Reader
 	Store        state.StateStore
 	Firewall     firewall.Firewall
 	ServerID     string
@@ -33,7 +33,7 @@ func (p *Poller) PollOnce(ctx context.Context, now time.Time) error {
 	defer p.mu.Unlock()
 
 	if p.Client == nil {
-		return errors.New("GitHub client is required")
+		return errors.New("repository reader is required")
 	}
 	if p.Store == nil {
 		return errors.New("state store is required")
@@ -53,10 +53,10 @@ func (p *Poller) PollOnce(ctx context.Context, now time.Time) error {
 
 	snapshot, err := p.Client.BeginSnapshot(ctx)
 	if err != nil {
-		return fmt.Errorf("begin GitHub snapshot: %w", err)
+		return fmt.Errorf("begin repository snapshot: %w", err)
 	}
 	if snapshot == nil {
-		return errors.New("begin GitHub snapshot: client returned nil snapshot")
+		return errors.New("begin repository snapshot: reader returned nil snapshot")
 	}
 
 	servers, err := snapshot.LoadServers(ctx)

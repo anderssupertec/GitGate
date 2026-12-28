@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -19,6 +20,15 @@ type yamlConfig struct {
 		ID string `yaml:"id"`
 	} `yaml:"server"`
 
+	Repository struct {
+		Provider string `yaml:"provider"`
+		URL      string `yaml:"url"`
+		Branch   string `yaml:"branch"`
+	} `yaml:"repository"`
+
+	PollInterval string `yaml:"poll_interval"`
+
+	// GitHub is retained temporarily for existing installations.
 	GitHub struct {
 		Repository   string `yaml:"repository"`
 		Branch       string `yaml:"branch"`
@@ -75,7 +85,10 @@ func LoadFrom(reader io.Reader) (Config, error) {
 	}
 
 	if len(data) > maxConfigFileSize {
-		return Config{}, fmt.Errorf("configuration file exceeds %d bytes", maxConfigFileSize)
+		return Config{}, fmt.Errorf(
+			"configuration file exceeds %d bytes",
+			maxConfigFileSize,
+		)
 	}
 
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
@@ -91,23 +104,92 @@ func LoadFrom(reader io.Reader) (Config, error) {
 		if err != nil {
 			return Config{}, fmt.Errorf("decode YAML configuration: %w", err)
 		}
-		return Config{}, fmt.Errorf("configuration must contain exactly one YAML document")
+
+		return Config{}, fmt.Errorf(
+			"configuration must contain exactly one YAML document",
+		)
 	}
 
-	pollInterval, err := time.ParseDuration(strings.TrimSpace(raw.GitHub.PollInterval))
+	hasNewRepository := raw.Repository.Provider != "" ||
+		raw.Repository.URL != "" ||
+		raw.Repository.Branch != ""
+
+	hasLegacyGitHub := raw.GitHub.Repository != "" ||
+		raw.GitHub.Branch != "" ||
+		raw.GitHub.PollInterval != ""
+
+	if hasNewRepository && hasLegacyGitHub {
+		return Config{}, fmt.Errorf(
+			"configure repository or legacy github settings, not both",
+		)
+	}
+
+	var (
+		provider      string
+		repositoryURL string
+		controlRepo   string
+		branch        string
+		pollText      string
+	)
+
+	if hasNewRepository {
+		provider = strings.ToLower(strings.TrimSpace(raw.Repository.Provider))
+		repositoryURL = strings.TrimSpace(raw.Repository.URL)
+		branch = raw.Repository.Branch
+		pollText = raw.PollInterval
+
+		if provider == "" {
+			return Config{}, fmt.Errorf("repository.provider is required")
+		}
+
+		if repositoryURL == "" {
+			return Config{}, fmt.Errorf("repository.url is required")
+		}
+
+		// Keep the existing GitHub client usable until the provider factory
+		// is introduced in the next migration step.
+		if provider == RepositoryProviderGitHub {
+			parsed, parseErr := url.Parse(repositoryURL)
+			if parseErr != nil {
+				return Config{}, fmt.Errorf("invalid repository.url: %w", parseErr)
+			}
+
+			parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+			if len(parts) == 2 {
+				controlRepo = strings.TrimSuffix(parts[0], ".git") + "/" +
+					strings.TrimSuffix(parts[1], ".git")
+			}
+		}
+	} else {
+		provider = RepositoryProviderGitHub
+		controlRepo = raw.GitHub.Repository
+		branch = raw.GitHub.Branch
+		pollText = raw.GitHub.PollInterval
+	}
+
+	pollInterval, err := time.ParseDuration(strings.TrimSpace(pollText))
 	if err != nil {
-		return Config{}, fmt.Errorf("invalid github.poll_interval: %w", err)
+		field := "poll_interval"
+		if !hasNewRepository {
+			field = "github.poll_interval"
+		}
+
+		return Config{}, fmt.Errorf("invalid %s: %w", field, err)
 	}
 
-	globalMaxTTL, err := time.ParseDuration(strings.TrimSpace(raw.Access.GlobalMaxTTL))
+	globalMaxTTL, err := time.ParseDuration(
+		strings.TrimSpace(raw.Access.GlobalMaxTTL),
+	)
 	if err != nil {
 		return Config{}, fmt.Errorf("invalid access.global_max_ttl: %w", err)
 	}
 
 	config := Config{
 		ServerID:             raw.Server.ID,
-		ControlRepo:          raw.GitHub.Repository,
-		Branch:               raw.GitHub.Branch,
+		RepositoryProvider:   provider,
+		RepositoryURL:        repositoryURL,
+		ControlRepo:          controlRepo,
+		Branch:               branch,
 		FirewallMode:         domain.FirewallMode(strings.TrimSpace(raw.Firewall.Mode)),
 		LinuxFirewallBackend: strings.TrimSpace(raw.Firewall.Backend),
 		PollInterval:         pollInterval,
@@ -121,8 +203,10 @@ func LoadFrom(reader io.Reader) (Config, error) {
 		config.PermanentAllowedPorts = append(
 			config.PermanentAllowedPorts,
 			PermanentAllowedPort{
-				Protocol: domain.Protocol(strings.ToLower(strings.TrimSpace(entry.Protocol))),
-				Port:     entry.Port,
+				Protocol: domain.Protocol(
+					strings.ToLower(strings.TrimSpace(entry.Protocol)),
+				),
+				Port: entry.Port,
 			},
 		)
 	}

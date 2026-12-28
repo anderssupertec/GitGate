@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -15,6 +16,14 @@ const (
 	LinuxFirewallBackendIPTablesNFT = "iptables-nft"
 )
 
+const (
+	RepositoryProviderGitHub    = "github"
+	RepositoryProviderGitLab    = "gitlab"
+	RepositoryProviderGitea     = "gitea"
+	RepositoryProviderForgejo   = "forgejo"
+	RepositoryProviderBitbucket = "bitbucket"
+)
+
 // PermanentAllowedPort describes a permanent inbound firewall permission.
 type PermanentAllowedPort struct {
 	Protocol domain.Protocol
@@ -23,7 +32,13 @@ type PermanentAllowedPort struct {
 
 // Config contains the runtime configuration of GitGate.
 type Config struct {
-	ServerID    string
+	ServerID string
+
+	RepositoryProvider string
+	RepositoryURL      string
+
+	// ControlRepo remains for compatibility with the current GitHub client
+	// and legacy configurations.
 	ControlRepo string
 	Branch      string
 
@@ -37,6 +52,30 @@ type Config struct {
 
 	HealthHeartbeatPath string
 	HealthReaderGID     *uint32
+}
+
+// EffectiveRepositoryProvider returns the configured provider.
+// An empty provider is treated as GitHub for legacy configurations.
+func (c Config) EffectiveRepositoryProvider() string {
+	if c.RepositoryProvider == "" {
+		return RepositoryProviderGitHub
+	}
+
+	return strings.ToLower(strings.TrimSpace(c.RepositoryProvider))
+}
+
+// EffectiveRepositoryURL returns the configured repository URL.
+// Legacy GitHub owner/repository settings are converted to a GitHub URL.
+func (c Config) EffectiveRepositoryURL() string {
+	if c.RepositoryURL != "" {
+		return c.RepositoryURL
+	}
+
+	if c.ControlRepo != "" {
+		return "https://github.com/" + c.ControlRepo
+	}
+
+	return ""
 }
 
 // EffectiveHeartbeatPath returns the configured heartbeat path.
@@ -55,16 +94,16 @@ func (c Config) Validate() error {
 		return errors.New("server ID must be a valid UUIDv4")
 	}
 
-	if err := validateControlRepo(c.ControlRepo); err != nil {
+	if err := validateRepositorySettings(c); err != nil {
 		return err
 	}
 
 	if strings.TrimSpace(c.Branch) == "" {
-		return errors.New("GitHub branch is required")
+		return errors.New("repository branch is required")
 	}
 
 	if strings.TrimSpace(c.Branch) != c.Branch {
-		return errors.New("GitHub branch must not contain surrounding whitespace")
+		return errors.New("repository branch must not contain surrounding whitespace")
 	}
 
 	switch c.FirewallMode {
@@ -131,6 +170,85 @@ func (c Config) Validate() error {
 		}
 
 		seenPorts[entry] = struct{}{}
+	}
+
+	return nil
+}
+
+func validateRepositorySettings(c Config) error {
+	provider := c.EffectiveRepositoryProvider()
+
+	switch provider {
+	case RepositoryProviderGitHub,
+		RepositoryProviderGitLab,
+		RepositoryProviderGitea,
+		RepositoryProviderForgejo,
+		RepositoryProviderBitbucket:
+	default:
+		return fmt.Errorf("unsupported repository provider %q", provider)
+	}
+
+	if c.RepositoryURL == "" {
+		if provider != RepositoryProviderGitHub {
+			return errors.New("repository URL is required")
+		}
+
+		return validateControlRepo(c.ControlRepo)
+	}
+
+	if provider != RepositoryProviderGitHub && c.ControlRepo != "" {
+		return errors.New("legacy GitHub repository setting cannot be used with this provider")
+	}
+
+	if strings.TrimSpace(c.RepositoryURL) != c.RepositoryURL {
+		return errors.New("repository URL must not contain surrounding whitespace")
+	}
+
+	parsed, err := url.Parse(c.RepositoryURL)
+	if err != nil {
+		return fmt.Errorf("invalid repository URL: %w", err)
+	}
+
+	if (parsed.Scheme != "https" && parsed.Scheme != "http") ||
+		parsed.Host == "" ||
+		parsed.User != nil ||
+		parsed.RawQuery != "" ||
+		parsed.Fragment != "" {
+		return errors.New(
+			"repository URL must be an absolute HTTP or HTTPS URL without credentials, query or fragment",
+		)
+	}
+
+	if strings.ContainsAny(parsed.Path, " \t\r\n") {
+		return errors.New("repository URL must not contain whitespace")
+	}
+
+	parts := strings.Split(strings.Trim(parsed.EscapedPath(), "/"), "/")
+	if len(parts) < 2 {
+		return errors.New(
+			"repository URL must include an organization or owner and repository name",
+		)
+	}
+
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			return errors.New("repository URL contains an invalid path")
+		}
+	}
+
+	if provider == RepositoryProviderGitHub && len(parts) != 2 {
+		return errors.New("GitHub repository URL must use /owner/repository format")
+	}
+
+	if provider == RepositoryProviderGitHub && c.ControlRepo != "" {
+		expected := strings.TrimSuffix(parts[0], ".git") + "/" +
+			strings.TrimSuffix(parts[1], ".git")
+
+		if c.ControlRepo != expected {
+			return errors.New(
+				"GitHub repository URL does not match the legacy repository setting",
+			)
+		}
 	}
 
 	return nil

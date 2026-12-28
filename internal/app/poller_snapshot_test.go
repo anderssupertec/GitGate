@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/anderssupertec/GitGate/internal/domain"
-	"github.com/anderssupertec/GitGate/internal/github"
+	"github.com/anderssupertec/GitGate/internal/repository"
 )
 
 type sequentialSnapshotClient struct {
@@ -16,7 +16,7 @@ type sequentialSnapshotClient struct {
 
 func (c *sequentialSnapshotClient) BeginSnapshot(
 	ctx context.Context,
-) (github.Snapshot, error) {
+) (repository.Snapshot, error) {
 	if c.calls >= len(c.snapshots) {
 		return nil, context.Canceled
 	}

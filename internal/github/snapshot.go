@@ -10,16 +10,8 @@ import (
 
 	"github.com/anderssupertec/GitGate/internal/domain"
 	"github.com/anderssupertec/GitGate/internal/events"
+	"github.com/anderssupertec/GitGate/internal/repository"
 )
-
-// Snapshot represents a consistent view of the control repository
-// at one immutable commit.
-type Snapshot interface {
-	CommitSHA() string
-	LoadServers(ctx context.Context) ([]domain.Server, error)
-	ListAccessFiles(ctx context.Context) ([]string, error)
-	LoadAccessEvents(ctx context.Context, userFile string) ([]domain.AccessEvent, error)
-}
 
 type httpSnapshot struct {
 	client *HTTPClient
@@ -32,7 +24,7 @@ type commitResponse struct {
 
 // BeginSnapshot resolves the latest commit of the configured branch
 // and returns a reader pinned to that commit.
-func (c *HTTPClient) BeginSnapshot(ctx context.Context) (Snapshot, error) {
+func (c *HTTPClient) BeginSnapshot(ctx context.Context) (repository.Snapshot, error) {
 	if c == nil {
 		return nil, fmt.Errorf("GitHub client is required")
 	}

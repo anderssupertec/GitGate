@@ -1,9 +1,9 @@
 package github
 
-import "context"
+import "github.com/anderssupertec/GitGate/internal/repository"
 
-// Client creates immutable snapshots of the control repository.
-// Each polling cycle must use one snapshot for all repository reads.
-type Client interface {
-	BeginSnapshot(ctx context.Context) (Snapshot, error)
-}
+// Client is kept as an alias for compatibility with existing GitHub code.
+type Client = repository.Reader
+
+// Snapshot is kept as an alias for compatibility with existing GitHub code.
+type Snapshot = repository.Snapshot

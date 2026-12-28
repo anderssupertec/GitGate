@@ -13,11 +13,11 @@ func TestPollerValidatesDependencies(t *testing.T) {
 		wantError string
 	}{
 		{
-			name: "missing GitHub client",
+			name: "missing repository reader",
 			configure: func(p *Poller) {
 				p.Client = nil
 			},
-			wantError: "GitHub client is required",
+			wantError: "repository reader is required",
 		},
 		{
 			name: "missing state store",

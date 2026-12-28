@@ -9,7 +9,7 @@ import (
 
 	"github.com/anderssupertec/GitGate/internal/access"
 	"github.com/anderssupertec/GitGate/internal/domain"
-	"github.com/anderssupertec/GitGate/internal/github"
+	"github.com/anderssupertec/GitGate/internal/repository"
 )
 
 type mockPollerClient struct {
@@ -23,7 +23,7 @@ type mockPollerClient struct {
 
 func (m *mockPollerClient) BeginSnapshot(
 	ctx context.Context,
-) (github.Snapshot, error) {
+) (repository.Snapshot, error) {
 	return &mockPollerSnapshot{base: m}, nil
 }
 
@@ -186,7 +186,7 @@ func TestPollerSkipsEventsForOtherServers(t *testing.T) {
 }
 
 func TestPollerRejectsLocalServerMissingFromInventory(t *testing.T) {
-	poller, fw, client := newPollerTest(t)
+	poller, fw, _ := newPollerTest(t)
 	poller.ServerID = "550e8400-e29b-41d4-a716-446655440099"
 
 	err := poller.PollOnce(
@@ -200,8 +200,6 @@ func TestPollerRejectsLocalServerMissingFromInventory(t *testing.T) {
 	if len(fw.allowed) != 0 {
 		t.Errorf("Allow calls = %d, want 0", len(fw.allowed))
 	}
-
-	_ = client
 }
 
 func TestPollerSkipsPreviouslyAcceptedEvents(t *testing.T) {
@@ -301,7 +299,7 @@ type failingSnapshotClient struct {
 
 func (m *failingSnapshotClient) BeginSnapshot(
 	ctx context.Context,
-) (github.Snapshot, error) {
+) (repository.Snapshot, error) {
 	return nil, m.err
 }
 
@@ -399,6 +397,6 @@ type nilSnapshotClient struct{}
 
 func (nilSnapshotClient) BeginSnapshot(
 	ctx context.Context,
-) (github.Snapshot, error) {
+) (repository.Snapshot, error) {
 	return nil, nil
 }
