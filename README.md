@@ -1,6 +1,6 @@
 # GitGate
 
-**Lightweight, provider-independent temporary firewall access for Linux and Windows servers.**
+A Git-based temporary network access control application for Linux and Windows servers. It manages firewall rules to restrict access to listening ports, allowing authorized IP addresses to connect only for explicitly defined periods.
 
 GitGate is an open-source utility designed to provide temporary network access to trusted users without exposing administrative services permanently to the public Internet.
 
