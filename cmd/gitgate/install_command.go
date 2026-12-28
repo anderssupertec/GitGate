@@ -18,7 +18,6 @@ import (
 	"github.com/anderssupertec/GitGate/internal/credentials"
 	"github.com/anderssupertec/GitGate/internal/domain"
 	"github.com/anderssupertec/GitGate/internal/firewall"
-	"github.com/anderssupertec/GitGate/internal/github"
 	"gopkg.in/yaml.v3"
 )
 
@@ -58,14 +57,22 @@ func runInstallCommand(args []string) error {
 	flags.SetOutput(os.Stdout)
 
 	configPath := flags.String("config", "gitgate.yaml", "configuration file path")
-	provider := flags.String("provider", "github", "repository provider (automated bootstrap currently supports github)")
-	repository := flags.String("repository", "", "GitHub control repository in owner/repository format")
+	provider := flags.String(
+		"provider",
+		config.RepositoryProviderGitHub,
+		"repository provider: github, gitlab, gitea, forgejo or bitbucket",
+	)
+	repositoryValue := flags.String(
+		"repository",
+		"",
+		"control repository: GitHub owner/repository; other providers use an absolute repository URL",
+	)
 	branch := flags.String("branch", "main", "control repository branch")
 	serverName := flags.String("server-name", "", "server registration name (default: system hostname)")
 	firewallMode := flags.String("firewall-mode", "", "firewall mode: preserve or secure (required for automated installation)")
 	permanentPorts := flags.String("permanent-allowed-ports", "", "permanent inbound ports, comma-separated (for example: 22/tcp,443/tcp)")
-	bootstrapToken := flags.String("bootstrap-token-file", "", "file containing the temporary GitHub Contents read/write token")
-	runtimeToken := flags.String("runtime-token-file", "", "file containing the GitHub runtime Contents read-only token")
+	bootstrapToken := flags.String("bootstrap-token-file", "", "file containing the temporary repository read/write token")
+	runtimeToken := flags.String("runtime-token-file", "", "file containing the repository runtime read-only token")
 
 	flags.Usage = func() {
 		fmt.Fprintln(flags.Output(), `Usage:
@@ -80,16 +87,25 @@ Non-interactive installation (Ansible):
     --bootstrap-token-file /run/secrets/gitgate-bootstrap \
     --runtime-token-file /run/secrets/gitgate-runtime
 
+  gitgate install --provider gitlab \
+    --repository https://gitlab.example.com/group/control \
+    --branch main --firewall-mode preserve \
+    --bootstrap-token-file /run/secrets/gitgate-bootstrap \
+    --runtime-token-file /run/secrets/gitgate-runtime
+
 Options:`)
 		flags.PrintDefaults()
 		fmt.Fprintln(flags.Output(), `
 Notes:
+  --provider supports github, gitlab, gitea, forgejo and bitbucket.
+  For GitHub, --repository uses owner/repository format.
+  For GitLab, Gitea, Forgejo and Bitbucket, --repository must be an
+  absolute HTTP or HTTPS repository URL.
   --firewall-mode is mandatory for non-interactive installation.
-  The bootstrap token must have repository Contents read/write access.
-  The runtime token must have repository Contents read access only.
+  The bootstrap token must have repository read/write access.
+  The runtime token must have repository read access only.
   Tokens are read from files and are never accepted as command-line values.
   Token files on Linux must not grant group or other permissions.
-  Automated bootstrap currently supports GitHub only.
   Secure Mode applies its default-deny policy when the service starts.
   Existing firewall permissions may change. Include management ports, such
   as SSH, in --permanent-allowed-ports when they must remain accessible.
@@ -101,9 +117,14 @@ Examples:
     --firewall-mode preserve \
     --bootstrap-token-file /run/secrets/bootstrap-token \
     --runtime-token-file /run/secrets/runtime-token
-  gitgate install --config /etc/gitgate/gitgate.yaml --provider github \
-    --repository organization/gitgate-control --firewall-mode secure \
-    --permanent-allowed-ports 22/tcp,443/tcp \
+  gitgate install --config /etc/gitgate/gitgate.yaml --provider gitlab \
+    --repository https://gitlab.example.com/group/control \
+    --firewall-mode secure --permanent-allowed-ports 22/tcp,443/tcp \
+    --bootstrap-token-file /run/secrets/bootstrap-token \
+    --runtime-token-file /run/secrets/runtime-token
+  gitgate install --provider gitea \
+    --repository https://git.example.com/owner/control \
+    --firewall-mode secure \
     --bootstrap-token-file /run/secrets/bootstrap-token \
     --runtime-token-file /run/secrets/runtime-token`)
 	}
@@ -119,13 +140,15 @@ Examples:
 		return fmt.Errorf("unexpected install arguments: %v", flags.Args())
 	}
 
-	automated := *repository != "" ||
+	providerName := strings.ToLower(strings.TrimSpace(*provider))
+
+	automated := *repositoryValue != "" ||
 		*serverName != "" ||
 		*firewallMode != "" ||
 		*permanentPorts != "" ||
 		*bootstrapToken != "" ||
 		*runtimeToken != "" ||
-		*provider != config.RepositoryProviderGitHub ||
+		providerName != config.RepositoryProviderGitHub ||
 		*branch != "main"
 
 	if !automated {
@@ -136,14 +159,11 @@ Examples:
 		return firewall.ErrUnsupportedLinuxFirewallInstallation
 	}
 
-	if *provider != config.RepositoryProviderGitHub {
-		return fmt.Errorf(
-			"automated bootstrap for provider %q is not supported yet; currently supported: github",
-			*provider,
-		)
+	if err := validateRepositoryProvider(providerName); err != nil {
+		return err
 	}
 
-	if *repository == "" {
+	if *repositoryValue == "" {
 		return errors.New("--repository is required for automated installation")
 	}
 	if *branch == "" || strings.TrimSpace(*branch) != *branch {
@@ -163,8 +183,14 @@ Examples:
 		return errors.New("--config must not be empty")
 	}
 
-	if err := validateInstallRepository(*repository); err != nil {
-		return err
+	if providerName == config.RepositoryProviderGitHub {
+		if err := validateInstallRepository(*repositoryValue); err != nil {
+			return err
+		}
+	} else {
+		if err := validateInstallRepositoryURL(*repositoryValue); err != nil {
+			return err
+		}
 	}
 
 	ports, err := parseInstallPermanentPorts(*permanentPorts)
@@ -209,31 +235,33 @@ Examples:
 
 	httpClient := &http.Client{Timeout: 30 * time.Second}
 
-	bootstrapClient, err := github.NewHTTPClientForBranch(
-		*repository,
+	bootstrapper, err := newRepositoryBootstrapper(
+		providerName,
+		*repositoryValue,
 		*branch,
 		string(bootstrapSecret),
 		httpClient,
 	)
 	if err != nil {
-		return fmt.Errorf("initialize GitHub bootstrap client: %w", err)
+		return fmt.Errorf("initialize %s bootstrap provider: %w", providerName, err)
 	}
 
-	runtimeClient, err := github.NewHTTPClientForBranch(
-		*repository,
+	runtimeBootstrapper, err := newRepositoryBootstrapper(
+		providerName,
+		*repositoryValue,
 		*branch,
 		string(runtimeSecret),
 		httpClient,
 	)
 	if err != nil {
-		return fmt.Errorf("initialize GitHub runtime client: %w", err)
+		return fmt.Errorf("initialize %s runtime provider: %w", providerName, err)
 	}
 
-	if err := bootstrapClient.ValidateRepositoryWriteAccess(ctx); err != nil {
-		return fmt.Errorf("validate GitHub bootstrap token: %w", err)
+	if err := bootstrapper.ValidateWriteAccess(ctx); err != nil {
+		return fmt.Errorf("validate %s bootstrap token: %w", providerName, err)
 	}
 
-	serverID, registered, err := bootstrapClient.FindRegisteredServerID(ctx, name)
+	serverID, registered, err := bootstrapper.FindRegisteredServerID(ctx, name)
 	if err != nil {
 		return fmt.Errorf("find existing server registration: %w", err)
 	}
@@ -244,31 +272,40 @@ Examples:
 		}
 	}
 
-	if err := bootstrapClient.BootstrapControlRepository(ctx, name, serverID); err != nil {
-		return fmt.Errorf("bootstrap GitHub control repository: %w", err)
+	if err := bootstrapper.BootstrapControlRepository(ctx, name, serverID); err != nil {
+		return fmt.Errorf("bootstrap %s control repository: %w", providerName, err)
 	}
 
 	clearInstallSecret(bootstrapSecret)
-	bootstrapClient = nil
+	bootstrapper = nil
 
-	if err := runtimeClient.ValidateRepositoryReadAccess(ctx); err != nil {
-		return fmt.Errorf("validate GitHub runtime token: %w", err)
+	if err := runtimeBootstrapper.ValidateReadAccess(ctx); err != nil {
+		return fmt.Errorf("validate %s runtime token: %w", providerName, err)
 	}
-	runtimeClient = nil
+	runtimeBootstrapper = nil
 
 	manager, err := firewall.PrepareDetectedLinuxFirewall(ctx)
 	if err != nil {
 		return fmt.Errorf("prepare Linux firewall: %w", err)
 	}
 
-	if err := credentials.WriteGitHubRuntimeToken(string(runtimeSecret)); err != nil {
-		return fmt.Errorf("save GitHub runtime credential: %w", err)
+	if err := credentials.WriteRepositoryRuntimeToken(
+		providerName,
+		string(runtimeSecret),
+	); err != nil {
+		return fmt.Errorf("save %s runtime credential: %w", providerName, err)
 	}
 	clearInstallSecret(runtimeSecret)
 
+	configRepository := *repositoryValue
+	if providerName == config.RepositoryProviderGitHub {
+		configRepository = "https://github.com/" + configRepository
+	}
+
 	if err := writeAutomatedInstallConfig(
 		*configPath,
-		*repository,
+		providerName,
+		configRepository,
 		*branch,
 		serverID,
 		string(manager),
@@ -280,9 +317,10 @@ Examples:
 
 	fmt.Println("GitGate installation completed.")
 	fmt.Printf("Configuration: %s\n", *configPath)
+	fmt.Printf("Repository provider: %s\n", providerName)
 	fmt.Printf("Server name: %s\n", name)
 	fmt.Printf("Server ID: %s\n", serverID)
-	fmt.Printf("Control repository: %s\n", *repository)
+	fmt.Printf("Control repository: %s\n", *repositoryValue)
 	fmt.Printf("Branch: %s\n", *branch)
 	fmt.Printf("Firewall backend: %s\n", manager)
 	fmt.Printf("Firewall mode: %s\n", *firewallMode)
@@ -391,7 +429,8 @@ func clearInstallSecret(value []byte) {
 
 func writeAutomatedInstallConfig(
 	path string,
-	repository string,
+	provider string,
+	repositoryURL string,
 	branch string,
 	serverID string,
 	backend string,
@@ -399,6 +438,10 @@ func writeAutomatedInstallConfig(
 	ports []config.PermanentAllowedPort,
 ) error {
 	if err := ensureInstallConfigDoesNotExist(path); err != nil {
+		return err
+	}
+
+	if err := validateRepositoryProvider(provider); err != nil {
 		return err
 	}
 
@@ -417,8 +460,8 @@ func writeAutomatedInstallConfig(
 
 	var cfg installCommandConfig
 	cfg.Server.ID = serverID
-	cfg.Repository.Provider = config.RepositoryProviderGitHub
-	cfg.Repository.URL = "https://github.com/" + repository
+	cfg.Repository.Provider = provider
+	cfg.Repository.URL = repositoryURL
 	cfg.Repository.Branch = branch
 	cfg.PollInterval = "30s"
 	cfg.Access.GlobalMaxTTL = "24h"

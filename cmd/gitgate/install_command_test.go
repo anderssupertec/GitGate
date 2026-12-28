@@ -92,7 +92,8 @@ func TestWriteAutomatedInstallConfig(t *testing.T) {
 
 	if err := writeAutomatedInstallConfig(
 		path,
-		"organization/gitgate-control",
+		config.RepositoryProviderGitHub,
+		"https://github.com/organization/gitgate-control",
 		"main",
 		serverID,
 		config.LinuxFirewallBackendNFTables,
@@ -134,6 +135,84 @@ func TestWriteAutomatedInstallConfig(t *testing.T) {
 	}
 }
 
+func TestWriteAutomatedInstallConfigSupportsAllProviders(t *testing.T) {
+	tests := []struct {
+		provider string
+		repoURL  string
+	}{
+		{
+			provider: config.RepositoryProviderGitHub,
+			repoURL:  "https://github.com/owner/repository",
+		},
+		{
+			provider: config.RepositoryProviderGitLab,
+			repoURL:  "https://gitlab.example.com/group/repository",
+		},
+		{
+			provider: config.RepositoryProviderGitea,
+			repoURL:  "https://git.example.com/owner/repository",
+		},
+		{
+			provider: config.RepositoryProviderForgejo,
+			repoURL:  "https://code.example.com/owner/repository",
+		},
+		{
+			provider: config.RepositoryProviderBitbucket,
+			repoURL:  "https://bitbucket.org/workspace/repository",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.provider, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "gitgate.yaml")
+
+			err := writeAutomatedInstallConfig(
+				path,
+				test.provider,
+				test.repoURL,
+				"main",
+				"550e8400-e29b-41d4-a716-446655440000",
+				config.LinuxFirewallBackendNFTables,
+				string(domain.FirewallModePreserve),
+				nil,
+			)
+			if err != nil {
+				t.Fatalf("writeAutomatedInstallConfig() error = %v", err)
+			}
+
+			cfg, err := config.Load(path)
+			if err != nil {
+				t.Fatalf("config.Load() error = %v", err)
+			}
+
+			if got := cfg.EffectiveRepositoryProvider(); got != test.provider {
+				t.Errorf("provider = %q, want %q", got, test.provider)
+			}
+			if got := cfg.EffectiveRepositoryURL(); got != test.repoURL {
+				t.Errorf("repository URL = %q, want %q", got, test.repoURL)
+			}
+		})
+	}
+}
+
+func TestWriteAutomatedInstallConfigRejectsInvalidProvider(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "gitgate.yaml")
+
+	err := writeAutomatedInstallConfig(
+		path,
+		"unknown",
+		"https://example.com/owner/repository",
+		"main",
+		"550e8400-e29b-41d4-a716-446655440000",
+		config.LinuxFirewallBackendNFTables,
+		string(domain.FirewallModePreserve),
+		nil,
+	)
+	if err == nil {
+		t.Fatal("expected unsupported provider error")
+	}
+}
+
 func TestWriteAutomatedInstallConfigDoesNotOverwrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "gitgate.yaml")
 	original := []byte("existing configuration\n")
@@ -144,7 +223,8 @@ func TestWriteAutomatedInstallConfigDoesNotOverwrite(t *testing.T) {
 
 	err := writeAutomatedInstallConfig(
 		path,
-		"organization/gitgate-control",
+		config.RepositoryProviderGitHub,
+		"https://github.com/organization/gitgate-control",
 		"main",
 		"550e8400-e29b-41d4-a716-446655440000",
 		config.LinuxFirewallBackendNFTables,
