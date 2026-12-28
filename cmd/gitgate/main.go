@@ -42,9 +42,9 @@ func run() error {
 		case "install":
 			return runInstallCommand(os.Args[2:])
 		case "service":
-			return runWindowsServiceCommand(os.Args[2:], false)
+			return runServiceCommand(os.Args[2:], false)
 		case "health-service":
-			return runWindowsServiceCommand(os.Args[2:], true)
+			return runServiceCommand(os.Args[2:], true)
 		}
 	}
 
@@ -68,8 +68,8 @@ Usage:
 
 Commands:
   install          Prepare a GitGate installation
-  service          Run the main GitGate Windows service
-  health-service   Run the independent GitGateHealth Windows service
+  service          Run the main GitGate service
+  health-service   Run the independent GitGateHealth service
 
 Options:`)
 		flags.PrintDefaults()
@@ -77,8 +77,8 @@ Options:`)
 Examples:
   gitgate --config /etc/gitgate/gitgate.yaml
   gitgate install --help
-  gitgate service --config "C:\ProgramData\GitGate\gitgate.yaml"
-  gitgate health-service --config "C:\ProgramData\GitGate\gitgate.yaml"`)
+  gitgate service --config /etc/gitgate/gitgate.yaml
+  gitgate health-service --config /etc/gitgate/gitgate.yaml`)
 	}
 
 	if err := flags.Parse(os.Args[1:]); err != nil {
@@ -95,14 +95,13 @@ Examples:
 	return runService(*configPath)
 }
 
-func runWindowsServiceCommand(args []string, healthService bool) error {
-	if runtime.GOOS != "windows" {
-		return fmt.Errorf("Windows services are supported only on Windows")
-	}
-
+func runServiceCommand(args []string, healthService bool) error {
 	name := "GitGate"
+	command := "service"
+
 	if healthService {
 		name = "GitGateHealth"
+		command = "health-service"
 	}
 
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
@@ -119,10 +118,7 @@ func runWindowsServiceCommand(args []string, healthService bool) error {
   gitgate %s [options]
 
 Options:
-`, map[bool]string{
-			true:  "health-service",
-			false: "service",
-		}[healthService])
+`, command)
 		flags.PrintDefaults()
 	}
 
@@ -142,13 +138,36 @@ Options:
 		return fmt.Errorf("resolve configuration path: %w", err)
 	}
 
-	return runWindowsService(name, func(ctx context.Context) error {
+	runner := func(ctx context.Context) error {
 		if healthService {
-			return runWindowsHealthService(ctx, absoluteConfigPath)
+			switch runtime.GOOS {
+			case "windows":
+				return runWindowsHealthService(ctx, absoluteConfigPath)
+			case "linux":
+				return runLinuxHealthService(ctx, absoluteConfigPath)
+			default:
+				return fmt.Errorf(
+					"%s is not supported on %s",
+					command,
+					runtime.GOOS,
+				)
+			}
 		}
 
 		return runServiceContext(ctx, absoluteConfigPath)
-	})
+	}
+
+	switch runtime.GOOS {
+	case "windows":
+		return runWindowsService(name, runner)
+	case "linux":
+		return runLinuxService(name, runner)
+	default:
+		return fmt.Errorf(
+			"GitGate services are not supported on %s",
+			runtime.GOOS,
+		)
+	}
 }
 
 func runService(configPath string) error {

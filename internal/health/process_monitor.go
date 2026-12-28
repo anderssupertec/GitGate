@@ -7,12 +7,30 @@ import (
 
 // CheckGitGate checks heartbeat freshness, process existence,
 // and the identity of the process recorded in the heartbeat.
+//
+// The state path is converted to its legacy heartbeat path.
 func CheckGitGate(
 	statePath string,
 	now time.Time,
 	maxAge time.Duration,
 ) (Report, error) {
-	heartbeat, err := ReadHeartbeat(statePath)
+	if statePath == "" {
+		return Report{
+			State:  StateUnhealthy,
+			Reason: "state path is required",
+		}, fmt.Errorf("state path is required")
+	}
+
+	return CheckGitGateAt(HeartbeatPath(statePath), now, maxAge)
+}
+
+// CheckGitGateAt checks GitGate using the exact heartbeat file path.
+func CheckGitGateAt(
+	heartbeatPath string,
+	now time.Time,
+	maxAge time.Duration,
+) (Report, error) {
+	heartbeat, err := ReadHeartbeatAt(heartbeatPath)
 	if err != nil {
 		return Report{
 			State:  StateUnhealthy,
