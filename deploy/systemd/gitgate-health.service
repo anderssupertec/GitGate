@@ -1,0 +1,16 @@
+[Unit]
+Description=GitGateHealth Independent Watchdog
+Wants=network-online.target gitgate.service
+After=network-online.target gitgate.service
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/local/bin/gitgate health-service --config /etc/gitgate/gitgate.yaml
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=35s
+KillSignal=SIGTERM
+
+[Install]
+WantedBy=multi-user.target
