@@ -3,40 +3,49 @@
 package credentials
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
-	"unicode/utf16"
 	"unsafe"
 )
 
 const (
-	credentialTypeGeneric         = 1
-	credentialPersistLocalMachine = 2
-	errorNotFound                 = syscall.Errno(1168)
-	maxCredentialBlobSize         = 2560
+	cryptProtectLocalMachine = 0x4
+	maxCredentialSize        = 1024 * 1024
 )
 
 var (
-	advapi32       = syscall.NewLazyDLL("Advapi32.dll")
-	procCredReadW  = advapi32.NewProc("CredReadW")
-	procCredWriteW = advapi32.NewProc("CredWriteW")
-	procCredFree   = advapi32.NewProc("CredFree")
+	crypt32 = syscall.NewLazyDLL("Crypt32.dll")
+
+	procCryptProtectData   = crypt32.NewProc("CryptProtectData")
+	procCryptUnprotectData = crypt32.NewProc("CryptUnprotectData")
+
+	kernel32      = syscall.NewLazyDLL("Kernel32.dll")
+	procLocalFree = kernel32.NewProc("LocalFree")
+
+	repositoryCredentialFilePath = defaultRepositoryCredentialFilePath
 )
 
-type windowsCredential struct {
-	Flags              uint32
-	Type               uint32
-	TargetName         *uint16
-	Comment            *uint16
-	LastWritten        syscall.Filetime
-	CredentialBlobSize uint32
-	CredentialBlob     *byte
-	Persist            uint32
-	AttributeCount     uint32
-	Attributes         uintptr
-	TargetAlias        *uint16
-	UserName           *uint16
+type dataBlob struct {
+	Size uint32
+	Data *byte
+}
+
+func defaultRepositoryCredentialFilePath(provider string) string {
+	programData := os.Getenv("ProgramData")
+	if strings.TrimSpace(programData) == "" {
+		programData = `C:\ProgramData`
+	}
+
+	return filepath.Join(
+		programData,
+		"GitGate",
+		"credentials",
+		provider+".dpapi",
+	)
 }
 
 // ReadGitHubToken retains compatibility with existing GitHub callers.
@@ -50,106 +59,166 @@ func WriteGitHubToken(token string) error {
 	if err != nil {
 		return err
 	}
+
 	return writeRepositoryToken("github", token)
 }
 
 func readRepositoryToken(provider string) (string, error) {
-	targetName := repositoryCredentialTarget(provider)
-	target, err := syscall.UTF16PtrFromString(targetName)
-	if err != nil {
-		return "", fmt.Errorf("prepare credential target: %w", err)
-	}
+	path := repositoryCredentialFilePath(provider)
 
-	var credential *windowsCredential
-	result, _, callErr := procCredReadW.Call(
-		uintptr(unsafe.Pointer(target)),
-		credentialTypeGeneric,
-		0,
-		uintptr(unsafe.Pointer(&credential)),
-	)
-	if result == 0 {
-		if errno, ok := callErr.(syscall.Errno); ok && errno == errorNotFound {
+	encrypted, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
 			return "", fmt.Errorf(
-				"%s credential %q was not found in Windows Credential Manager",
+				"%s runtime credential is not configured; run gitgate install",
 				provider,
-				targetName,
 			)
 		}
-		return "", fmt.Errorf("read %s credential: %w", provider, callErr)
-	}
-	if credential == nil {
-		return "", fmt.Errorf("Windows Credential Manager returned an empty credential")
-	}
-	defer procCredFree.Call(uintptr(unsafe.Pointer(credential)))
 
-	if credential.CredentialBlob == nil {
-		return "", fmt.Errorf("%s credential has an empty password", provider)
+		return "", fmt.Errorf("read %s runtime credential: %w", provider, err)
 	}
 
-	size := credential.CredentialBlobSize
-	if size == 0 || size > maxCredentialBlobSize {
-		return "", fmt.Errorf("%s credential has an invalid password size", provider)
-	}
-	if size%2 != 0 {
-		return "", fmt.Errorf("%s credential password has an invalid encoding", provider)
+	if len(encrypted) == 0 || len(encrypted) > maxCredentialSize {
+		return "", fmt.Errorf("%s runtime credential has an invalid size", provider)
 	}
 
-	units := unsafe.Slice(
-		(*uint16)(unsafe.Pointer(credential.CredentialBlob)),
-		int(size/2),
-	)
-	token := strings.TrimRight(string(utf16.Decode(units)), "\x00")
+	decrypted, err := unprotectCredential(encrypted)
+	if err != nil {
+		return "", fmt.Errorf("decrypt %s runtime credential: %w", provider, err)
+	}
+	defer clearSecret(decrypted)
 
-	return validateRepositoryToken(token, "Windows Credential Manager")
+	return validateRepositoryToken(string(decrypted), "DPAPI credential")
 }
 
 func writeRepositoryToken(provider, token string) error {
-	units := utf16.Encode([]rune(token))
-	blobSize := len(units) * 2
-	if blobSize == 0 || blobSize > maxCredentialBlobSize {
-		return fmt.Errorf(
-			"%s credential size %d exceeds the Windows Credential Manager limit",
-			provider,
-			blobSize,
-		)
-	}
-
-	target, err := syscall.UTF16PtrFromString(repositoryCredentialTarget(provider))
+	token, err := validateRepositoryToken(token, "input")
 	if err != nil {
-		return fmt.Errorf("prepare credential target: %w", err)
+		return err
 	}
-	userName, err := syscall.UTF16PtrFromString("GitGate")
+
+	encrypted, err := protectCredential([]byte(token))
 	if err != nil {
-		return fmt.Errorf("prepare credential username: %w", err)
+		return fmt.Errorf("encrypt %s runtime credential: %w", provider, err)
+	}
+	defer clearSecret(encrypted)
+
+	path := repositoryCredentialFilePath(provider)
+	directory := filepath.Dir(path)
+
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		return fmt.Errorf("create credential directory: %w", err)
 	}
 
-	credential := windowsCredential{
-		Type:               credentialTypeGeneric,
-		TargetName:         target,
-		CredentialBlobSize: uint32(blobSize),
-		CredentialBlob:     (*byte)(unsafe.Pointer(&units[0])),
-		Persist:            credentialPersistLocalMachine,
-		UserName:           userName,
+	tempFile, err := os.CreateTemp(directory, "."+provider+"-credential-*")
+	if err != nil {
+		return fmt.Errorf("create temporary credential file: %w", err)
 	}
 
-	result, _, callErr := procCredWriteW.Call(
-		uintptr(unsafe.Pointer(&credential)),
-		0,
-	)
-	if result == 0 {
-		return fmt.Errorf(
-			"write %s credential to Windows Credential Manager: %w",
-			provider,
-			callErr,
-		)
+	tempPath := tempFile.Name()
+	defer os.Remove(tempPath)
+
+	if _, err := tempFile.Write(encrypted); err != nil {
+		_ = tempFile.Close()
+		return fmt.Errorf("write encrypted credential: %w", err)
+	}
+
+	if err := tempFile.Sync(); err != nil {
+		_ = tempFile.Close()
+		return fmt.Errorf("sync encrypted credential: %w", err)
+	}
+
+	if err := tempFile.Close(); err != nil {
+		return fmt.Errorf("close encrypted credential: %w", err)
+	}
+
+	if err := os.Rename(tempPath, path); err != nil {
+		return fmt.Errorf("install encrypted credential: %w", err)
 	}
 
 	return nil
 }
 
-func repositoryCredentialTarget(provider string) string {
-	if provider == "github" {
-		return GitHubCredentialTarget
+func protectCredential(input []byte) ([]byte, error) {
+	if len(input) == 0 || len(input) > maxCredentialSize {
+		return nil, errors.New("credential has an invalid size")
 	}
-	return "GitGate/" + strings.ToUpper(provider[:1]) + provider[1:]
+
+	inputBlob := dataBlob{
+		Size: uint32(len(input)),
+		Data: &input[0],
+	}
+
+	var outputBlob dataBlob
+
+	result, _, callErr := procCryptProtectData.Call(
+		uintptr(unsafe.Pointer(&inputBlob)),
+		0,
+		0,
+		0,
+		0,
+		cryptProtectLocalMachine,
+		uintptr(unsafe.Pointer(&outputBlob)),
+	)
+
+	if result == 0 {
+		return nil, fmt.Errorf("CryptProtectData failed: %w", callErr)
+	}
+
+	defer procLocalFree.Call(uintptr(unsafe.Pointer(outputBlob.Data)))
+
+	if outputBlob.Data == nil || outputBlob.Size == 0 ||
+		outputBlob.Size > maxCredentialSize {
+		return nil, errors.New("CryptProtectData returned invalid data")
+	}
+
+	return append(
+		[]byte(nil),
+		unsafe.Slice(outputBlob.Data, int(outputBlob.Size))...,
+	), nil
+}
+
+func unprotectCredential(input []byte) ([]byte, error) {
+	if len(input) == 0 || len(input) > maxCredentialSize {
+		return nil, errors.New("encrypted credential has an invalid size")
+	}
+
+	inputBlob := dataBlob{
+		Size: uint32(len(input)),
+		Data: &input[0],
+	}
+
+	var outputBlob dataBlob
+
+	result, _, callErr := procCryptUnprotectData.Call(
+		uintptr(unsafe.Pointer(&inputBlob)),
+		0,
+		0,
+		0,
+		0,
+		0,
+		uintptr(unsafe.Pointer(&outputBlob)),
+	)
+
+	if result == 0 {
+		return nil, fmt.Errorf("CryptUnprotectData failed: %w", callErr)
+	}
+
+	defer procLocalFree.Call(uintptr(unsafe.Pointer(outputBlob.Data)))
+
+	if outputBlob.Data == nil || outputBlob.Size == 0 ||
+		outputBlob.Size > maxCredentialSize {
+		return nil, errors.New("CryptUnprotectData returned invalid data")
+	}
+
+	return append(
+		[]byte(nil),
+		unsafe.Slice(outputBlob.Data, int(outputBlob.Size))...,
+	), nil
+}
+
+func clearSecret(value []byte) {
+	for i := range value {
+		value[i] = 0
+	}
 }

@@ -83,13 +83,13 @@ func runInstallCommand(args []string) error {
 Interactive installation:
   gitgate install
 
-Non-interactive installation (Ansible):
+Non-interactive installation (currently Linux):
   gitgate install --provider github --repository owner/repository \
     --branch main --firewall-mode secure \
     --bootstrap-token-file /run/secrets/gitgate-bootstrap \
     --runtime-token-file /run/secrets/gitgate-runtime
 
-Resume an interrupted Linux deployment:
+Resume an interrupted deployment:
   gitgate install --resume
 
 Options:`)
@@ -112,9 +112,13 @@ Notes:
   its attack surface. Only allow ports that must be publicly reachable.
   Automated Linux installation uses the fixed configuration path:
   /etc/gitgate/gitgate.yaml.
-  --resume retries deployment using the existing configuration and
+  Windows deployment uses:
+  C:\ProgramData\GitGate\gitgate.yaml
+  Windows resume requires a valid existing configuration and machine-scoped
   runtime credential. It does not repeat repository bootstrap or overwrite
   existing configuration and credentials.
+  --resume retries deployment using the existing configuration and
+  runtime credential.
 
 Examples:
   gitgate install
@@ -143,12 +147,20 @@ Examples:
 	}
 
 	if *resume {
-		if runtime.GOOS != "linux" {
-			return errors.New("--resume is supported only on Linux")
+		if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+			return errors.New("--resume is supported only on Linux and Windows")
 		}
-		if filepath.Clean(*configPath) != deployment.ConfigPath {
+
+		expectedConfigPath := filepath.Clean(deployment.ConfigPath)
+		actualConfigPath := filepath.Clean(*configPath)
+		if runtime.GOOS == "windows" {
+			if !strings.EqualFold(actualConfigPath, expectedConfigPath) {
+				return fmt.Errorf("--resume requires --config %s", deployment.ConfigPath)
+			}
+		} else if actualConfigPath != expectedConfigPath {
 			return fmt.Errorf("--resume requires --config %s", deployment.ConfigPath)
 		}
+
 		if *repositoryValue != "" ||
 			*serverName != "" ||
 			*firewallMode != "" ||
@@ -160,14 +172,38 @@ Examples:
 			return errors.New("--resume cannot be combined with installation bootstrap options")
 		}
 
+		if runtime.GOOS == "windows" {
+			cfg, err := config.Load(*configPath)
+			if err != nil {
+				return fmt.Errorf("validate existing Windows configuration: %w", err)
+			}
+
+			if _, err := credentials.ReadRepositoryRuntimeToken(
+				cfg.EffectiveRepositoryProvider(),
+			); err != nil {
+				return fmt.Errorf(
+					"read existing %s runtime credential: %w",
+					cfg.EffectiveRepositoryProvider(),
+					err,
+				)
+			}
+		}
+
 		if err := deployment.Install(); err != nil {
 			return fmt.Errorf("resume GitGate deployment: %w", err)
 		}
 
 		fmt.Println("GitGate deployment resumed successfully.")
 		fmt.Printf("Binary: %s\n", deployment.BinaryPath)
-		fmt.Println("Main service: gitgate.service")
-		fmt.Println("Health service: gitgate-health.service")
+
+		if runtime.GOOS == "windows" {
+			fmt.Printf("Main service: %s\n", deployment.MainServiceName)
+			fmt.Printf("Health service: %s\n", deployment.HealthServiceName)
+		} else {
+			fmt.Println("Main service: gitgate.service")
+			fmt.Println("Health service: gitgate-health.service")
+		}
+
 		fmt.Println("Both GitGate services have been enabled and started.")
 		return nil
 	}

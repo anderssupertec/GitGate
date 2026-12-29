@@ -1,4 +1,4 @@
-//go:build !linux
+//go:build !linux && !windows
 
 package deployment
 
@@ -12,5 +12,5 @@ const (
 )
 
 func Install() error {
-	return errors.New("GitGate automated deployment is supported only on Linux")
+	return errors.New("GitGate automated deployment is supported only on Linux and Windows")
 }
