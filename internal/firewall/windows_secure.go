@@ -1,3 +1,5 @@
+//go:build windows
+
 package firewall
 
 import (
@@ -425,15 +427,14 @@ try {
         if (-not [string]::IsNullOrWhiteSpace($source) -and $source -ne 'PersistentStore') {
             throw "Unsupported inbound Allow rule policy store '$source': $($rule.DisplayName)"
         }
-    }
 
-    foreach ($rule in $activeAllowRules) {
-        if (Test-GitGateOwnedRule $rule) {
-            continue
+        if (-not (Test-GitGateOwnedRule $rule)) {
+            throw "Unrecognized inbound Allow rule '$($rule.DisplayName)' remains active. It must be explicitly disabled during installation before Secure Mode can start."
         }
-
-        Set-NetFirewallRule -PolicyStore PersistentStore -Name $rule.Name -Enabled False -ErrorAction Stop
     }
+
+    # Foreign rules are never disabled by the service. Set-NetFirewallRule
+    # is intentionally not used to modify administrator-owned rules.
 
     Set-NetFirewallProfile -PolicyStore PersistentStore -Profile Domain,Private,Public -Enabled True -DefaultInboundAction Block -AllowInboundRules True -ErrorAction Stop
 

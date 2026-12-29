@@ -75,6 +75,11 @@ func runInstallCommand(args []string) error {
 	bootstrapToken := flags.String("bootstrap-token-file", "", "file containing the temporary repository read/write token")
 	runtimeToken := flags.String("runtime-token-file", "", "file containing the repository runtime read-only token")
 	resume := flags.Bool("resume", false, "resume deployment using the existing configuration and runtime credential")
+	disableConflictingRules := flags.Bool(
+		"disable-conflicting-firewall-rules",
+		false,
+		"explicitly approve disabling conflicting Windows Firewall rules during --resume",
+	)
 
 	flags.Usage = func() {
 		fmt.Fprintln(flags.Output(), `Usage:
@@ -91,6 +96,9 @@ Non-interactive installation (currently Linux):
 
 Resume an interrupted deployment:
   gitgate install --resume
+
+Resume and explicitly approve disabling conflicting Windows Firewall rules:
+  gitgate install --resume --disable-conflicting-firewall-rules
 
 Options:`)
 		flags.PrintDefaults()
@@ -117,6 +125,13 @@ Notes:
   Windows resume requires a valid existing configuration and machine-scoped
   runtime credential. It does not repeat repository bootstrap or overwrite
   existing configuration and credentials.
+  For Windows Secure Mode, resume audits active inbound Allow rules.
+  Conflicting local rules require explicit approval before they are disabled.
+  Their original identities and profiles are saved to:
+  C:\ProgramData\GitGate\data\firewall-conflicts.json
+  Interactive resume asks for confirmation. Automated resume must use
+  --disable-conflicting-firewall-rules to provide explicit approval.
+  --disable-conflicting-firewall-rules is valid only with Windows --resume.
   --resume retries deployment using the existing configuration and
   runtime credential.
 
@@ -132,7 +147,8 @@ Examples:
     --firewall-mode secure --permanent-allowed-ports 22/tcp,443/tcp \
     --bootstrap-token-file /run/secrets/bootstrap-token \
     --runtime-token-file /run/secrets/runtime-token
-  gitgate install --resume`)
+  gitgate install --resume
+  gitgate install --resume --disable-conflicting-firewall-rules`)
 	}
 
 	if err := flags.Parse(args); err != nil {
@@ -144,6 +160,17 @@ Examples:
 
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected install arguments: %v", flags.Args())
+	}
+
+	if *disableConflictingRules && !*resume {
+		return errors.New(
+			"--disable-conflicting-firewall-rules requires --resume",
+		)
+	}
+	if *disableConflictingRules && runtime.GOOS != "windows" {
+		return errors.New(
+			"--disable-conflicting-firewall-rules is supported only on Windows",
+		)
 	}
 
 	if *resume {
@@ -186,6 +213,17 @@ Examples:
 					cfg.EffectiveRepositoryProvider(),
 					err,
 				)
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+
+			if err := prepareWindowsFirewallForResume(
+				ctx,
+				cfg,
+				*disableConflictingRules,
+			); err != nil {
+				return fmt.Errorf("prepare Windows Firewall for deployment: %w", err)
 			}
 		}
 
