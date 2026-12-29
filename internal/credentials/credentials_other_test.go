@@ -104,6 +104,9 @@ func TestReadGitHubToken(t *testing.T) {
 		if err := os.WriteFile(path, []byte(token), 0644); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.Chmod(path, 0644); err != nil {
+			t.Fatal(err)
+		}
 
 		if _, err := ReadGitHubToken(); err == nil {
 			t.Fatal("expected insecure permissions error")
