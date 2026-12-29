@@ -16,6 +16,7 @@ import (
 
 	"github.com/anderssupertec/GitGate/internal/config"
 	"github.com/anderssupertec/GitGate/internal/credentials"
+	"github.com/anderssupertec/GitGate/internal/deployment"
 	"github.com/anderssupertec/GitGate/internal/domain"
 	"github.com/anderssupertec/GitGate/internal/firewall"
 	"gopkg.in/yaml.v3"
@@ -56,7 +57,7 @@ func runInstallCommand(args []string) error {
 	flags := flag.NewFlagSet("gitgate install", flag.ContinueOnError)
 	flags.SetOutput(os.Stdout)
 
-	configPath := flags.String("config", "gitgate.yaml", "configuration file path")
+	configPath := flags.String("config", deployment.ConfigPath, "configuration file path")
 	provider := flags.String(
 		"provider",
 		config.RepositoryProviderGitHub,
@@ -73,6 +74,7 @@ func runInstallCommand(args []string) error {
 	permanentPorts := flags.String("permanent-allowed-ports", "", "permanent inbound ports, comma-separated (for example: 22/tcp,443/tcp)")
 	bootstrapToken := flags.String("bootstrap-token-file", "", "file containing the temporary repository read/write token")
 	runtimeToken := flags.String("runtime-token-file", "", "file containing the repository runtime read-only token")
+	resume := flags.Bool("resume", false, "resume deployment using the existing configuration and runtime credential")
 
 	flags.Usage = func() {
 		fmt.Fprintln(flags.Output(), `Usage:
@@ -87,11 +89,8 @@ Non-interactive installation (Ansible):
     --bootstrap-token-file /run/secrets/gitgate-bootstrap \
     --runtime-token-file /run/secrets/gitgate-runtime
 
-  gitgate install --provider gitlab \
-    --repository https://gitlab.example.com/group/control \
-    --branch main --firewall-mode preserve \
-    --bootstrap-token-file /run/secrets/gitgate-bootstrap \
-    --runtime-token-file /run/secrets/gitgate-runtime
+Resume an interrupted Linux deployment:
+  gitgate install --resume
 
 Options:`)
 		flags.PrintDefaults()
@@ -109,6 +108,13 @@ Notes:
   Secure Mode applies its default-deny policy when the service starts.
   Existing firewall permissions may change. Include management ports, such
   as SSH, in --permanent-allowed-ports when they must remain accessible.
+  Each allowed inbound port makes the server more visible and increases
+  its attack surface. Only allow ports that must be publicly reachable.
+  Automated Linux installation uses the fixed configuration path:
+  /etc/gitgate/gitgate.yaml.
+  --resume retries deployment using the existing configuration and
+  runtime credential. It does not repeat repository bootstrap or overwrite
+  existing configuration and credentials.
 
 Examples:
   gitgate install
@@ -117,16 +123,12 @@ Examples:
     --firewall-mode preserve \
     --bootstrap-token-file /run/secrets/bootstrap-token \
     --runtime-token-file /run/secrets/runtime-token
-  gitgate install --config /etc/gitgate/gitgate.yaml --provider gitlab \
+  gitgate install --provider gitlab \
     --repository https://gitlab.example.com/group/control \
     --firewall-mode secure --permanent-allowed-ports 22/tcp,443/tcp \
     --bootstrap-token-file /run/secrets/bootstrap-token \
     --runtime-token-file /run/secrets/runtime-token
-  gitgate install --provider gitea \
-    --repository https://git.example.com/owner/control \
-    --firewall-mode secure \
-    --bootstrap-token-file /run/secrets/bootstrap-token \
-    --runtime-token-file /run/secrets/runtime-token`)
+  gitgate install --resume`)
 	}
 
 	if err := flags.Parse(args); err != nil {
@@ -138,6 +140,36 @@ Examples:
 
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected install arguments: %v", flags.Args())
+	}
+
+	if *resume {
+		if runtime.GOOS != "linux" {
+			return errors.New("--resume is supported only on Linux")
+		}
+		if filepath.Clean(*configPath) != deployment.ConfigPath {
+			return fmt.Errorf("--resume requires --config %s", deployment.ConfigPath)
+		}
+		if *repositoryValue != "" ||
+			*serverName != "" ||
+			*firewallMode != "" ||
+			*permanentPorts != "" ||
+			*bootstrapToken != "" ||
+			*runtimeToken != "" ||
+			*provider != config.RepositoryProviderGitHub ||
+			*branch != "main" {
+			return errors.New("--resume cannot be combined with installation bootstrap options")
+		}
+
+		if err := deployment.Install(); err != nil {
+			return fmt.Errorf("resume GitGate deployment: %w", err)
+		}
+
+		fmt.Println("GitGate deployment resumed successfully.")
+		fmt.Printf("Binary: %s\n", deployment.BinaryPath)
+		fmt.Println("Main service: gitgate.service")
+		fmt.Println("Health service: gitgate-health.service")
+		fmt.Println("Both GitGate services have been enabled and started.")
+		return nil
 	}
 
 	providerName := strings.ToLower(strings.TrimSpace(*provider))
@@ -181,6 +213,12 @@ Examples:
 	}
 	if strings.TrimSpace(*configPath) == "" {
 		return errors.New("--config must not be empty")
+	}
+	if filepath.Clean(*configPath) != deployment.ConfigPath {
+		return fmt.Errorf(
+			"automated Linux installation requires --config %s",
+			deployment.ConfigPath,
+		)
 	}
 
 	if providerName == config.RepositoryProviderGitHub {
@@ -315,6 +353,13 @@ Examples:
 		return fmt.Errorf("write installation configuration: %w", err)
 	}
 
+	if err := deployment.Install(); err != nil {
+		return fmt.Errorf(
+			"deploy GitGate services: %w; after resolving the cause, retry with: gitgate install --resume",
+			err,
+		)
+	}
+
 	fmt.Println("GitGate installation completed.")
 	fmt.Printf("Configuration: %s\n", *configPath)
 	fmt.Printf("Repository provider: %s\n", providerName)
@@ -325,8 +370,11 @@ Examples:
 	fmt.Printf("Firewall backend: %s\n", manager)
 	fmt.Printf("Firewall mode: %s\n", *firewallMode)
 	fmt.Printf("Permanent allowed ports: %d\n", len(ports))
+	fmt.Printf("Binary: %s\n", deployment.BinaryPath)
+	fmt.Println("Main service: gitgate.service")
+	fmt.Println("Health service: gitgate-health.service")
+	fmt.Println("Both GitGate services have been enabled and started.")
 	fmt.Println("The bootstrap token was not saved.")
-	fmt.Println("Start GitGate to activate the configured firewall mode.")
 
 	return nil
 }
