@@ -1,4 +1,3 @@
-// cmd/gitgate/install_command.go
 package main
 
 import (
@@ -53,6 +52,19 @@ type installCommandConfig struct {
 	} `yaml:"state"`
 }
 
+type windowsAutomatedInstallOptions struct {
+	ConfigPath              string
+	Provider                string
+	Repository              string
+	Branch                  string
+	ServerName              string
+	FirewallMode            string
+	PermanentPorts          []config.PermanentAllowedPort
+	BootstrapTokenFile      string
+	RuntimeTokenFile        string
+	DisableConflictingRules bool
+}
+
 func runInstallCommand(args []string) error {
 	flags := flag.NewFlagSet("gitgate install", flag.ContinueOnError)
 	flags.SetOutput(os.Stdout)
@@ -78,7 +90,7 @@ func runInstallCommand(args []string) error {
 	disableConflictingRules := flags.Bool(
 		"disable-conflicting-firewall-rules",
 		false,
-		"explicitly approve disabling conflicting Windows Firewall rules during --resume",
+		"explicitly approve disabling conflicting Windows Firewall rules",
 	)
 
 	flags.Usage = func() {
@@ -88,17 +100,26 @@ func runInstallCommand(args []string) error {
 Interactive installation:
   gitgate install
 
-Non-interactive installation (currently Linux):
+Automated Linux installation:
   gitgate install --provider github --repository owner/repository \
     --branch main --firewall-mode secure \
-    --bootstrap-token-file /run/secrets/gitgate-bootstrap \
-    --runtime-token-file /run/secrets/gitgate-runtime
+    --bootstrap-token-file /run/secrets/gitgate-bootstrap.txt \
+    --runtime-token-file /run/secrets/gitgate-runtime.txt
+
+Automated Windows installation:
+  gitgate install --provider github --repository owner/repository \
+    --branch main --firewall-mode secure \
+    --bootstrap-token-file C:\secrets\gitgate-bootstrap.txt \
+    --runtime-token-file C:\secrets\gitgate-runtime.txt
+
+Automated Windows Secure Mode with explicit approval:
+  gitgate install --provider github --repository owner/repository \
+    --firewall-mode secure --disable-conflicting-firewall-rules \
+    --bootstrap-token-file C:\secrets\bootstrap.txt \
+    --runtime-token-file C:\secrets\runtime.txt
 
 Resume an interrupted deployment:
   gitgate install --resume
-
-Resume and explicitly approve disabling conflicting Windows Firewall rules:
-  gitgate install --resume --disable-conflicting-firewall-rules
 
 Options:`)
 		flags.PrintDefaults()
@@ -108,47 +129,66 @@ Notes:
   For GitHub, --repository uses owner/repository format.
   For GitLab, Gitea, Forgejo and Bitbucket, --repository must be an
   absolute HTTP or HTTPS repository URL.
-  --firewall-mode is mandatory for non-interactive installation.
+  --firewall-mode is mandatory for automated installation.
   The bootstrap token must have repository read/write access.
   The runtime token must have repository read access only.
   Tokens are read from files and are never accepted as command-line values.
-  Token files on Linux must not grant group or other permissions.
+  Linux token files must not grant group or other permissions.
+  On Windows, protect token files with Windows ACLs.
   Secure Mode applies its default-deny policy when the service starts.
   Existing firewall permissions may change. Include management ports, such
   as SSH, in --permanent-allowed-ports when they must remain accessible.
   Each allowed inbound port makes the server more visible and increases
   its attack surface. Only allow ports that must be publicly reachable.
-  Automated Linux installation uses the fixed configuration path:
+  Automated Linux installation uses:
   /etc/gitgate/gitgate.yaml.
   Windows deployment uses:
   C:\ProgramData\GitGate\gitgate.yaml
-  Windows resume requires a valid existing configuration and machine-scoped
-  runtime credential. It does not repeat repository bootstrap or overwrite
-  existing configuration and credentials.
-  For Windows Secure Mode, resume audits active inbound Allow rules.
+  Windows runtime credentials are encrypted with machine-scope DPAPI.
+  Windows Secure Mode audits active inbound Allow rules.
   Conflicting local rules require explicit approval before they are disabled.
   Their original identities and profiles are saved to:
   C:\ProgramData\GitGate\data\firewall-conflicts.json
-  Interactive resume asks for confirmation. Automated resume must use
-  --disable-conflicting-firewall-rules to provide explicit approval.
-  --disable-conflicting-firewall-rules is valid only with Windows --resume.
+  Interactive installation asks for confirmation. Non-interactive
+  installation must use --disable-conflicting-firewall-rules.
+  --disable-conflicting-firewall-rules is supported only on Windows.
   --resume retries deployment using the existing configuration and
   runtime credential.
 
 Examples:
   gitgate install
-  gitgate install --config /etc/gitgate/gitgate.yaml --provider github \
+
+Automated Linux installation:
+  gitgate install --provider github \
     --repository organization/gitgate-control --branch main \
     --firewall-mode preserve \
-    --bootstrap-token-file /run/secrets/bootstrap-token \
-    --runtime-token-file /run/secrets/runtime-token
+    --bootstrap-token-file /run/secrets/bootstrap-token.txt \
+    --runtime-token-file /run/secrets/runtime-token.txt
+
+Automated Linux installation with GitLab:
   gitgate install --provider gitlab \
     --repository https://gitlab.example.com/group/control \
-    --firewall-mode secure --permanent-allowed-ports 22/tcp,443/tcp \
-    --bootstrap-token-file /run/secrets/bootstrap-token \
-    --runtime-token-file /run/secrets/runtime-token
-  gitgate install --resume
-  gitgate install --resume --disable-conflicting-firewall-rules`)
+    --firewall-mode secure --permanent-allowed-ports 443/tcp \
+    --bootstrap-token-file /run/secrets/bootstrap-token.txt \
+    --runtime-token-file /run/secrets/runtime-token.txt
+
+Automated Windows installation:
+  gitgate install --provider github \
+    --repository organization/gitgate-control --branch main \
+    --firewall-mode preserve \
+    --bootstrap-token-file C:\secrets\bootstrap-token.txt \
+    --runtime-token-file C:\secrets\runtime-token.txt
+
+Automated Windows Secure Mode with explicit approval:
+  gitgate install --provider gitlab \
+    --repository https://gitlab.example.com/group/control \
+    --firewall-mode secure --permanent-allowed-ports 443/tcp \
+    --disable-conflicting-firewall-rules \
+    --bootstrap-token-file C:\secrets\bootstrap-token.txt \
+    --runtime-token-file C:\secrets\runtime-token.txt
+
+Resume:
+  gitgate install --resume`)
 	}
 
 	if err := flags.Parse(args); err != nil {
@@ -162,11 +202,6 @@ Examples:
 		return fmt.Errorf("unexpected install arguments: %v", flags.Args())
 	}
 
-	if *disableConflictingRules && !*resume {
-		return errors.New(
-			"--disable-conflicting-firewall-rules requires --resume",
-		)
-	}
 	if *disableConflictingRules && runtime.GOOS != "windows" {
 		return errors.New(
 			"--disable-conflicting-firewall-rules is supported only on Windows",
@@ -254,6 +289,7 @@ Examples:
 		*permanentPorts != "" ||
 		*bootstrapToken != "" ||
 		*runtimeToken != "" ||
+		*disableConflictingRules ||
 		providerName != config.RepositoryProviderGitHub ||
 		*branch != "main"
 
@@ -261,8 +297,8 @@ Examples:
 		return runInstall(args)
 	}
 
-	if runtime.GOOS != "linux" {
-		return firewall.ErrUnsupportedLinuxFirewallInstallation
+	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+		return fmt.Errorf("automated installation is not supported on %s", runtime.GOOS)
 	}
 
 	if err := validateRepositoryProvider(providerName); err != nil {
@@ -288,11 +324,15 @@ Examples:
 	if strings.TrimSpace(*configPath) == "" {
 		return errors.New("--config must not be empty")
 	}
-	if filepath.Clean(*configPath) != deployment.ConfigPath {
-		return fmt.Errorf(
-			"automated Linux installation requires --config %s",
-			deployment.ConfigPath,
-		)
+
+	expectedConfigPath := filepath.Clean(deployment.ConfigPath)
+	actualConfigPath := filepath.Clean(*configPath)
+	if runtime.GOOS == "windows" {
+		if !strings.EqualFold(actualConfigPath, expectedConfigPath) {
+			return fmt.Errorf("automated Windows installation requires --config %s", deployment.ConfigPath)
+		}
+	} else if actualConfigPath != expectedConfigPath {
+		return fmt.Errorf("automated Linux installation requires --config %s", deployment.ConfigPath)
 	}
 
 	if providerName == config.RepositoryProviderGitHub {
@@ -324,6 +364,21 @@ Examples:
 	}
 	if name == "" {
 		return errors.New("server name is empty; specify --server-name")
+	}
+
+	if runtime.GOOS == "windows" {
+		return runWindowsAutomatedInstall(windowsAutomatedInstallOptions{
+			ConfigPath:              *configPath,
+			Provider:                providerName,
+			Repository:              *repositoryValue,
+			Branch:                  *branch,
+			ServerName:              name,
+			FirewallMode:            *firewallMode,
+			PermanentPorts:          ports,
+			BootstrapTokenFile:      *bootstrapToken,
+			RuntimeTokenFile:        *runtimeToken,
+			DisableConflictingRules: *disableConflictingRules,
+		})
 	}
 
 	bootstrapSecret, err := readInstallSecretFile(*bootstrapToken)

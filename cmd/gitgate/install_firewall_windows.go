@@ -76,7 +76,7 @@ func prepareWindowsFirewallForResume(
 		fmt.Println("Conflicting-rule disabling explicitly approved by --disable-conflicting-firewall-rules.")
 	}
 
-	if err := firewall.DisableWindowsFirewallConflicts(
+	if err := firewall.DisableWindowsFirewallConflictsResumable(
 		ctx,
 		conflicts,
 		firewall.WindowsFirewallConflictBackupPath,
