@@ -1,112 +1,159 @@
-
 # GitGate
 
-A Git-based temporary network access control application for Linux and Windows servers. GitGate manages firewall rules to restrict access to network services, allowing authorized IP addresses to connect only for explicitly defined periods.
+**Good old direct Internet access is back.** No VPN tunnel, no proxy hop, no tunnel MTU surprises. Just direct connections to your server — with the firewall opening only the access that has been explicitly granted, for only as long as it is needed.
 
-GitGate is an open-source utility designed to reduce the exposure of administrative interfaces, databases, infrastructure panels and other network services to the public Internet.
+GitGate is a lightweight, Git-driven temporary firewall access manager for Linux and Windows servers. It is designed for self-hosted services, personal infrastructure, homelabs, small teams and organizations that want to stop leaving management and application ports permanently exposed to the public Internet.
 
-GitGate retrieves server inventory, access policies and access events from a private Git repository. Repository access is implemented through a provider-independent abstraction.
+GitGate does not route, proxy or tunnel user traffic. It reads access requests from a private Git repository and updates the server firewall. Once access is granted, the client connects directly to the server's public address.
 
-Supported repository providers:
-
-- GitHub
-- GitLab, including Self-Managed
-- Gitea
-- Forgejo
-- Bitbucket Cloud
+> **Scope:** GitGate is a practical exposure-reduction tool for trusted users and relatively small environments. It is not a complete Zero Trust Network Access (ZTNA) platform. If you need identity-aware, per-request Zero Trust access and a broader security architecture, take a look at **KnockGate**.
 
 ## Why GitGate?
 
-Publicly exposed SSH, RDP, database ports and administration panels are continuously scanned and targeted by automated attacks.
+### Direct connections, without a VPN stack
 
-GitGate addresses this problem with a simple approach:
+Traditional remote-access setups often introduce another network layer: VPN clients, gateways, tunnel routing, proxy configuration, DNS changes, split tunneling and MTU troubleshooting.
 
-- Keep protected ports closed by default when Secure Mode is enabled.
-- Grant temporary access to trusted users.
-- Restrict each grant to an exact source IP address.
-- Automatically remove access when its time limit expires.
-- Manage access centrally through a Git repository.
-- Avoid exposing an additional management API or web interface.
+For many self-hosted services, that infrastructure is unnecessary. The user simply needs temporary permission to connect to one service on one server.
 
-GitGate follows a trusted-user model. It is designed to reduce exposure to external threats, not to provide a comprehensive Zero Trust security platform.
+GitGate keeps the data path straightforward:
 
-## What Can You Protect with GitGate?
+- No VPN client is required.
+- No proxy or traffic relay is involved.
+- No tunnel encapsulation or tunnel MTU issues are introduced by GitGate.
+- No inbound GitGate management API or web dashboard is exposed.
+- The user connects directly to the server using the normal application or client.
 
-GitGate works at the network layer (TCP and UDP). It does not need to understand the application protocol running behind a port.
+GitGate only controls whether the firewall permits the connection. It does not carry the traffic.
 
-In **Secure Mode**, practically any network service can be protected by the firewall: its port remains inaccessible unless it is explicitly allowed by the permanent firewall configuration or a valid temporary access grant.
+### Open listening ports are an unnecessary invitation
+
+A service listening on a public interface can be discovered by Internet-wide scanning. The fact that a service requires authentication does not make its listening port invisible.
+
+The threat environment keeps changing:
+
+- **Continuous automated scanning:** public IPv4 space is routinely scanned for reachable services and common ports.
+- **Fast vulnerability discovery:** newly disclosed vulnerabilities, including zero-days, can be investigated and operationalized quickly. AI-assisted tooling can lower the effort needed to analyze software, identify weak configurations and automate parts of reconnaissance. This does not mean every vulnerability is automatically exploitable, but it makes unnecessary exposure harder to justify.
+- **Automated exploitation attempts:** once a service or vulnerable version is identified, opportunistic attacks can be launched at scale.
+- **Log noise:** unsolicited connection attempts, protocol probes, authentication failures and exploit payloads create noise that makes useful events harder to spot.
+- **Resource consumption:** connection attempts and application-level probes can consume CPU, memory, network capacity and log storage. The impact varies by service and attack volume, but a service that does not need to be public should not have to process Internet traffic in the first place.
+- **More exposed software means more risk:** every publicly reachable service adds another component, protocol implementation and configuration that must be kept secure and patched.
+
+Authentication, patching, rate limits and application hardening remain important. But they are not reasons to expose a port to everyone when only a few known source addresses need access.
+
+**The simplest request to handle is the connection that never reaches the service.**
+
+### Small tools deserve sensible protection — not necessarily a giant security platform
+
+Not every self-hosted application needs a VPN cluster, identity provider, reverse-proxy mesh or enterprise ZTNA deployment.
+
+A homelab, a few VPS instances, a private Git service, a database or a small operations team often needs something simpler:
+
+1. Keep the service inaccessible from unwanted source addresses.
+2. Allow a trusted source IP when access is needed.
+3. Limit the permission to specific TCP/UDP ports.
+4. Remove the permission automatically after a short period.
+5. Manage the request through a Git repository with a reviewable history.
+
+That is the problem GitGate is built to solve.
+
+GitGate uses a trusted-user model. It does not replace strong authentication, endpoint security, patching, network segmentation or a full Zero Trust architecture. It provides a focused and understandable layer of network exposure control.
+
+### Git-based control plane
+
+- Access requests are ordinary YAML files.
+- Changes can be reviewed through normal Git workflows.
+- The control repository can be private and hosted on GitHub, GitLab, Gitea, Forgejo or Bitbucket Cloud.
+- Servers make outbound HTTPS requests to read their configuration.
+- Accepted grants are recorded locally and survive service restarts.
+- Permissions expire according to their original expiration time.
+
+## What can GitGate protect?
+
+GitGate works at the network layer. It does not need to understand the application protocol behind a port. If a service uses TCP or UDP, its listening port can be controlled by the host firewall.
 
 Examples include:
 
-### Remote Access
+| Category | Examples |
+|---|---|
+| Remote administration | SSH (22), RDP (3389), WinRM (5985/5986), VNC (5900) |
+| Server panels | Proxmox (8006), Cockpit (9090), Portainer (9443), Webmin (10000) |
+| Databases | PostgreSQL (5432), MySQL/MariaDB (3306), Redis (6379), MongoDB (27017) |
+| DevOps and monitoring | Kubernetes API (6443), Grafana (3000), Prometheus (9090), Zabbix |
+| Self-hosted services | Private Git servers, registries, CI/CD systems, dashboards and custom applications |
+| VPN/proxy endpoints | WireGuard (51820/udp), OpenVPN (1194/udp or configured TCP), SOCKS and HTTP proxies |
 
-- SSH — TCP `22`
-- RDP — TCP `3389`
-- WinRM / PowerShell Remoting — TCP `5985` and `5986`
-- VNC — commonly TCP `5900`
+These are examples, not ports opened automatically by GitGate. Always use the actual port and protocol configured by the application.
 
-### Server and Container Management Panels
+## How it works
 
-- Proxmox VE — TCP `8006`
-- Cockpit — TCP `9090`
-- Portainer — commonly TCP `9443`
-- Webmin — commonly TCP `10000`
-- Nginx Proxy Manager — commonly TCP `81` for its administration interface
-- Traefik Dashboard
-- 3X-UI and other VPN management panels
+1. An administrator creates a private **control repository**.
+2. Each GitGate server is registered in `inventory.yaml` with a stable UUID.
+3. A trusted user or administrator adds an access event under `access/`.
+4. GitGate polls the configured branch (default: every 30 seconds) over outbound HTTPS.
+5. GitGate validates the event, resolves its target server(s), and records an accepted grant in the local append-only state ledger.
+6. GitGate creates the corresponding firewall permission.
+7. At the original expiration time, GitGate removes the firewall permission automatically.
 
-### Databases and Data Services
+The control repository distributes new requests and inventory changes. The local ledger remains authoritative for grants already accepted by a server. Removing an accepted event from Git does not revoke that grant; see [Revoking access](#revoking-access).
 
-Protect direct database access and connect from tools such as DataGrip, DBeaver or database clients without leaving database ports permanently exposed to the public Internet.
+## Firewall modes
 
-- PostgreSQL — TCP `5432`
-- MySQL / MariaDB — TCP `3306`
-- Redis — TCP `6379`
-- MongoDB — TCP `27017`
-- ClickHouse — TCP `8123` (HTTP) and `9000` (native protocol)
+GitGate supports two modes. Choose deliberately during installation.
 
-### DevOps, Monitoring and Infrastructure
+### Preserve Mode
 
-- Kubernetes API — TCP `6443`
-- Grafana — commonly TCP `3000`
-- Prometheus — commonly TCP `9090`
-- Zabbix
-- Private Git servers
-- Container registries
-- CI/CD services
-- Internal administration and monitoring interfaces
+**Use Preserve Mode when you already manage your firewall and want GitGate to add temporary permissions without replacing your existing policy.**
 
-### VPN and Proxy Endpoints
+- Existing administrator firewall rules remain in place.
+- GitGate adds and removes only GitGate-owned temporary permissions.
+- Existing inbound services remain governed by the firewall rules already configured by the administrator.
+- Preserve Mode does **not** close unrelated listening ports and does **not** make an otherwise exposed server private.
 
-- OpenVPN — commonly UDP `1194` (or TCP, depending on configuration)
-- SOCKS5 proxies
-- HTTP/HTTPS proxies
-- WireGuard — commonly UDP `51820`
-- Custom VPN and tunneling endpoints
-- Custom management ports
+Preserve Mode is the conservative choice when introducing GitGate to a server with an established firewall configuration.
 
-These are examples, not a fixed list of supported applications. GitGate does not need a dedicated integration for each service. If a service accepts network connections over TCP or UDP, its listening port can be managed by the firewall.
+**Status:** implemented on Linux and Windows.
 
-**Important:** The ports above are common defaults, not mandatory values. Configure GitGate for the actual ports and protocols used by your services. Some applications use different ports or multiple ports.
+### Secure Mode
 
-In Preserve Mode, GitGate manages only its own temporary permissions and does not close unrelated ports. Use Secure Mode when you want a default-deny inbound policy.
+**Use Secure Mode when the goal is to make the server appear closed to unsolicited inbound connections.**
 
-## How It Works
+- Applies a default-deny inbound policy on the supported platform.
+- Starts with an empty permanent inbound TCP/UDP allow-list.
+- Allows only explicitly configured permanent TCP/UDP ports and valid temporary GitGate grants.
+- Removes temporary permissions when grants expire or are revoked.
+- Explicit TCP/UDP allowances do not automatically allow ICMP or ICMPv6.
+- Outbound connections are retained.
+- Local/internal interfaces are handled according to the platform's Secure Mode interface policy.
 
-1. An administrator or trusted user creates an access event in the organization's private control repository.
-2. GitGate periodically checks the repository for new events.
-3. The server validates the event and resolves its target servers.
-4. Accepted grants are stored in a local persistent ledger.
-5. GitGate applies the corresponding temporary firewall permissions.
-6. Permissions expire automatically according to their original expiration timestamps.
+Secure Mode changes the effective inbound firewall policy. Before enabling it, identify every service that must remain reachable. If you administer a remote Linux server over SSH, you will normally need to include the actual SSH port in the permanent allow-list or ensure you have another recovery path.
 
-The repository distributes new configuration and access events. The local ledger remains authoritative for grants already accepted by a server.
+Every permanently allowed inbound port makes the server more visible and increases its attack surface. Only allow ports that must be reachable from the public Internet. For example, a public website may require TCP 80 and 443; SSH, RDP, databases and administration panels usually should not be permanently exposed.
 
-Communication with the repository provider uses outbound HTTPS.
+**Status:** Linux Secure Mode is implemented. Windows Secure Mode is not currently supported by the Windows installation workflow.
 
-## Repository Providers
+### Mode comparison
 
-GitGate uses a provider-independent repository interface. Provider-specific API and authentication logic is isolated from application and domain logic.
+| Behavior | Preserve | Secure |
+|---|---|---|
+| Keeps existing administrator firewall policy | Yes | No; inbound policy is controlled by GitGate |
+| Closes unrelated inbound ports | No | Yes, according to supported platform policy |
+| Temporary GitGate grants | Yes | Yes |
+| Permanent inbound port allow-list | Not used to replace existing policy | Explicitly configured; empty by default |
+| Recommended for | Existing firewall setups | Servers intended to deny unsolicited inbound traffic |
+
+## Supported platforms and repository providers
+
+### Operating systems
+
+| Platform | Preserve Mode | Secure Mode | Automated installer |
+|---|---:|---:|---:|
+| Linux | Implemented | Implemented | Implemented; installs systemd services |
+| Windows | Runtime integration implemented | Not supported | Complete automated Windows provisioning is not yet available |
+
+The documented production deployment and Ansible automation in this README target **Linux with systemd**. Do not run the Linux installer or Ansible playbook against Windows hosts.
+
+### Repository providers
 
 | Provider | Status |
 |---|---|
@@ -117,424 +164,646 @@ GitGate uses a provider-independent repository interface. Provider-specific API 
 | Bitbucket Cloud | Implemented |
 | Bitbucket Data Center | Not supported |
 
-All five supported providers implement repository reading and installation bootstrap operations.
+For GitHub, automated installation accepts `owner/repository`. Other supported providers use an absolute HTTP or HTTPS repository URL.
 
-## Key Design Principles
+## Installation overview
 
-- **Simple access model** — temporary grants for trusted users.
-- **Exact source IP** — no unrestricted source ranges.
-- **Automatic expiration** — access is time-limited.
-- **Persistent state** — accepted grants survive service restarts.
-- **Consistent configuration** — each polling cycle uses one Git commit snapshot.
-- **Safe recovery** — software recovery must never recreate grants or extend their lifetime.
-- **Provider independence** — application logic does not depend on a specific Git hosting platform.
-- **No management port** — no inbound API or web interface is required.
-- **Default-deny option** — Secure Mode can restrict inbound traffic to explicitly permitted services and temporary grants.
+There are two supported Linux deployment workflows:
 
-## Architecture
+1. **Self-hosted / manual:** build or download the GitGate executable, place it on the Linux server, provide protected bootstrap and runtime token files, and run `gitgate install`.
+2. **Ansible:** run the supplied playbook against Linux hosts. Ansible Vault stores the two tokens encrypted at rest; the playbook transfers them to short-lived root-only files and calls the same installer.
 
-GitGate is designed around two independent services:
+Both workflows support **Preserve Mode** and **Secure Mode**. The selected mode is explicit; there is no interactive mode choice in automated installation.
 
-| Component | Responsibility | Status |
-|---|---|---|
-| GitGate | Repository polling, event validation, access lifecycle and firewall reconciliation | Implemented |
-| GitGateHealth | Health monitoring and controlled software recovery | Planned |
+The installer also supports an interrupted-deployment recovery command, `gitgate install --resume`.
 
-Both components are intended to use a shared Go codebase where appropriate.
+## 1. Create the control repository
 
-GitGateHealth must never modify access history, grant expiration timestamps, firewall rules or firewall configuration backups.
+Create a private repository in your Git provider, for example:
 
-## Firewall Modes
+`my-org/gitgate-control`
 
-GitGate provides two firewall modes.
+Use `main` as the branch unless you choose another branch and pass it during installation.
 
-### Preserve
+The first automated installation bootstraps the repository. It creates or updates the server registration in `inventory.yaml` and creates `access/initial.yaml` if needed.
 
-Preserves the administrator's existing firewall policy and manages only GitGate-owned temporary permissions.
+Typical layout:
 
-- Existing administrator firewall rules remain effective.
-- GitGate adds and removes temporary permissions for accepted grants.
-- Unrelated firewall configuration is not intentionally replaced.
-- This mode does not guarantee that unrelated inbound ports are closed.
+```text
+gitgate-control/
+├── inventory.yaml
+└── access/
+    ├── initial.yaml
+    ├── alice.yaml
+    └── operations.yaml
+```
 
-**Status: Implemented on Linux and Windows.**
+### `inventory.yaml`
 
-### Secure
-
-Establishes a controlled inbound default-deny policy.
-
-- Inbound traffic is denied by default.
-- Explicitly configured permanent ports remain accessible.
-- Temporary access grants allow exact source IP, protocol and destination port combinations.
-- Temporary permissions are removed when their grants expire.
-- The firewall policy is prepared and verified before Secure Mode is activated.
-
-Secure Mode changes the effective inbound firewall policy. Administrators must review the consequences and ensure that required management and service ports are included in the permanent allowed ports configuration.
-
-**Status: Implemented on Linux. Windows implementation is planned.**
-
-## Linux Firewall Backends
-
-GitGate supports three Linux packet-filtering backends:
-
-- **nftables** — native nftables management.
-- **iptables-legacy** — direct iptables and ip6tables management.
-- **iptables-nft** — uses the nftables backend because it shares the nftables kernel ruleset.
-
-UFW and firewalld are not separate GitGate backends. GitGate identifies and manages the underlying packet-filtering mechanism.
-
-The selected backend is stored in the local configuration under `firewall.backend`.
-
-The running application validates and uses this configured backend rather than silently selecting another one.
-
-Secure Mode uses a default-deny inbound policy and explicitly configured permanent ports. Existing firewall policy may be changed when Secure Mode is prepared. Administrators should review their firewall requirements before enabling it.
-
-## Installation
-
-The Linux CLI supports both interactive installation and non-interactive automated installation.
-
-### Interactive Installation
-
-The interactive installation command is:
-
-    gitgate install --config /etc/gitgate/gitgate.yaml
-
-The installer requests the required repository and credential information through terminal input. It performs repository bootstrap, validates runtime read access, prepares the Linux firewall and writes the initial configuration.
-
-### Automated Installation
-
-The installer also supports non-interactive operation, suitable for automation tools such as Ansible.
-
-The automated installation supports all five repository providers:
-
-- GitHub
-- GitLab
-- Gitea
-- Forgejo
-- Bitbucket Cloud
-
-The installation mode is selected explicitly:
-
-    --firewall-mode preserve
-    --firewall-mode secure
-
-Permanent firewall ports can be supplied using:
-
-    --permanent-allowed-ports 22/tcp,443/tcp,51820/udp
-
-Bootstrap and runtime tokens are supplied through protected secret files rather than command-line arguments.
+The installer creates the first server entry and its UUID. Do not invent or reuse a UUID. Use the exact server ID printed by the installer.
 
 Example:
 
-    gitgate install \
-      --provider gitlab \
-      --repository https://gitlab.example.com/organization/gitgate-control \
-      --branch main \
-      --server-name server-01 \
-      --firewall-mode secure \
-      --permanent-allowed-ports 22/tcp,443/tcp \
-      --bootstrap-token-file /run/secrets/gitgate-bootstrap \
-      --runtime-token-file /run/secrets/gitgate-runtime \
-      --config /etc/gitgate/gitgate.yaml
+```yaml
+servers:
+  ubuntu-edge-01:
+    id: "UUID-PRINTED-BY-INSTALLER"
+    status: active
+    tags:
+      - production
+      - edge
 
-The example uses GitLab Self-Managed. For GitHub, `--repository` accepts the `owner/repository` form.
+  ubuntu-db-01:
+    id: "UUID-PRINTED-BY-INSTALLER"
+    status: active
+    tags:
+      - production
+      - database
+```
 
-Run the following commands to see the available options:
+- The map key is the server name used by access events.
+- `id` is a stable UUIDv4. Do not change it after registration.
+- `status` is `active` or `disabled`.
+- `tags` are optional labels for selecting groups of servers.
 
-    gitgate --help
-    gitgate install --help
+A disabled server does not receive new grants. Existing grants for that server are revoked when the server processes the updated inventory.
 
-The automated installation performs repository bootstrap and prepares the initial local configuration. It validates bootstrap write access, checks or creates the server registration, validates runtime read access, prepares the selected Linux firewall mode and stores the runtime credential.
+### `access/initial.yaml`
 
-The bootstrap token is not persisted. The runtime token is stored using the platform credential mechanism.
+The bootstrap process creates:
 
-**Installation scope:** the CLI prepares GitGate for operation. It does not currently provide a complete operating-system deployment workflow, systemd service installation, Windows service registration, automatic upgrades or an uninstaller.
+```yaml
+events: []
+```
 
-## Repository Credentials
+Only YAML files directly inside `access/` are read. Put event files directly in that directory, not in nested folders.
 
-GitGate uses two separate repository credentials during installation:
+## 2. Create repository tokens
 
-- **Bootstrap token** — repository read/write access, used only during installation.
-- **Runtime token** — repository read access, used by the running service.
+GitGate uses two separate credentials. They must be different.
 
-The installer verifies that the runtime token can read the repository. It cannot prove that the token has no write permissions; administrators must configure the token with read-only permissions.
+- **Bootstrap token:** temporary repository read/write credential used only by the installer to create or update the initial server registration and control-repository files.
+- **Runtime token:** read-only repository credential used by the running GitGate service to read inventory and access events.
 
-The bootstrap token must never be reused as the runtime token.
+Never use the bootstrap token as the runtime token. Never put either token in Git, a YAML configuration file, a command-line argument, a script committed to the repository or a log.
 
-Credentials must not be placed in command-line arguments, logs or diagnostic output.
+### GitHub fine-grained personal access tokens
 
-On Linux, the runtime credential is stored in a protected file. On Windows, the credential implementation uses Windows Credential Manager.
+For GitHub, create **Fine-grained personal access tokens**, not classic PATs:
 
-## Local Configuration
+<https://github.com/settings/personal-access-tokens/new>
 
-A sample local configuration is provided in [`config.example.yaml`](config.example.yaml).
+GitHub documentation: [Managing your personal access tokens](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens).
 
-The provider-neutral configuration format is:
+For each token:
 
-    server:
-      id: "550e8400-e29b-41d4-a716-446655440000"
+1. Sign in with an account that can access the private control repository.
+2. Open **Settings → Developer settings → Personal access tokens → Fine-grained tokens**.
+3. Click **Generate new token**.
+4. Choose the resource owner (the user or organization that owns the control repository).
+5. Under **Repository access**, select **Only select repositories** and choose only the GitGate control repository.
+6. Configure the permissions below.
+7. Generate the token and copy it immediately. GitHub only displays the token value at creation time.
 
-    repository:
-      provider: github
-      url: "https://github.com/organization/gitgate-control"
-      branch: main
+#### Bootstrap token (temporary)
 
-    poll_interval: 30s
+Suggested name: `GitGate bootstrap - gitgate-control`
 
+| Setting | Value |
+|---|---|
+| Resource owner | Control repository owner |
+| Repository access | Only select repositories |
+| Selected repository | Only `gitgate-control` |
+| Contents | **Read and write** |
+| Metadata | Read-only (GitHub-required/default) |
+| All other permissions | No access |
+
+The write permission is required for the initial repository bootstrap. This token is not saved as the runtime credential. Revoke it in GitHub after successful installation.
+
+#### Runtime token (service credential)
+
+Suggested name: `GitGate runtime - gitgate-control`
+
+| Setting | Value |
+|---|---|
+| Resource owner | Control repository owner |
+| Repository access | Only select repositories |
+| Selected repository | Only `gitgate-control` |
+| Contents | **Read-only** |
+| Metadata | Read-only (GitHub-required/default) |
+| All other permissions | No access |
+
+The running service only needs to read the control repository. Keep this token read-only and rotate it before expiration.
+
+If the repository belongs to an organization, the organization may require approval of fine-grained tokens. A pending token may not be able to access the repository until approved.
+
+### Other Git providers
+
+For GitLab, Gitea, Forgejo and Bitbucket Cloud, create provider-specific tokens with the minimum repository scopes that permit:
+
+- bootstrap: read repository contents and create/update repository files;
+- runtime: read repository contents only.
+
+Permission names differ by provider and hosting version. Do not blindly apply GitHub permission names to another provider. Restrict both credentials to the control repository wherever the provider supports repository-level scoping.
+
+## 3. Self-hosted Linux installation
+
+These steps are for an administrator installing GitGate directly on an Ubuntu/Debian or other supported Linux system using systemd.
+
+### 3.1 Build or obtain the executable
+
+Build from source:
+
+```bash
+git clone https://github.com/anderssupertec/GitGate.git
+cd GitGate
+go build -o gitgate ./cmd/gitgate
+sudo install -o root -g root -m 0755 ./gitgate /usr/local/bin/gitgate
+```
+
+Or install a trusted release binary to `/usr/local/bin/gitgate`.
+
+Check the CLI:
+
+```bash
+gitgate --help
+gitgate install --help
+```
+
+### 3.2 Optional: use the self-hosted helper script
+
+The repository includes a helper that prompts for both tokens without echoing them, writes short-lived protected files under `/run`, invokes the installer and removes the temporary files:
+
+```bash
+chmod 0755 scripts/linux/install-linux.sh
+
+# GitHub, Preserve Mode
+./scripts/linux/install-linux.sh github my-org/gitgate-control preserve ubuntu-edge-01
+
+# GitHub, Secure Mode; keep SSH and HTTPS reachable
+./scripts/linux/install-linux.sh github my-org/gitgate-control secure ubuntu-edge-01 22/tcp,443/tcp
+
+# GitLab Self-Managed, Preserve Mode
+./scripts/linux/install-linux.sh gitlab https://gitlab.example.com/ops/gitgate-control preserve ubuntu-edge-01
+```
+
+The helper accepts:
+
+```text
+scripts/linux/install-linux.sh PROVIDER REPOSITORY preserve|secure [SERVER_NAME] [PERMANENT_PORTS] [BRANCH]
+```
+
+For GitHub, `REPOSITORY` is `owner/repository`; other providers require an absolute HTTP(S) URL. Permanent ports are relevant only to Secure Mode.
+
+### 3.3 Create protected token files manually
+
+Use root-owned files with mode `0600`. The following commands prompt without echoing the token values:
+
+```bash
+sudo install -d -o root -g root -m 0700 /root/.gitgate-secrets
+
+sudo bash -c 'umask 077; read -rsp "Bootstrap token: " t; echo; printf "%s" "$t" > /root/.gitgate-secrets/bootstrap; unset t'
+
+sudo bash -c 'umask 077; read -rsp "Runtime token: " t; echo; printf "%s" "$t" > /root/.gitgate-secrets/runtime; unset t'
+
+sudo chmod 0600 /root/.gitgate-secrets/bootstrap /root/.gitgate-secrets/runtime
+```
+
+Do not use `echo TOKEN > file`, because that can put the token in shell history or process listings if typed directly.
+
+### 3.4 Install in Preserve Mode
+
+Use Preserve Mode when you want to retain the current firewall configuration:
+
+```bash
+sudo gitgate install \
+  --provider github \
+  --repository my-org/gitgate-control \
+  --branch main \
+  --server-name ubuntu-edge-01 \
+  --firewall-mode preserve \
+  --bootstrap-token-file /root/.gitgate-secrets/bootstrap \
+  --runtime-token-file /root/.gitgate-secrets/runtime
+```
+
+For GitLab, Gitea, Forgejo or Bitbucket Cloud, use the provider name and the full repository URL. Example:
+
+```bash
+sudo gitgate install \
+  --provider gitlab \
+  --repository https://gitlab.example.com/ops/gitgate-control \
+  --branch main \
+  --server-name ubuntu-edge-01 \
+  --firewall-mode preserve \
+  --bootstrap-token-file /root/.gitgate-secrets/bootstrap \
+  --runtime-token-file /root/.gitgate-secrets/runtime
+```
+
+### 3.5 Install in Secure Mode
+
+Secure Mode applies a default-deny inbound policy. **Review management access before running this command.** If you are connected over SSH on port 22, include the actual SSH port in the permanent allow-list or have console/out-of-band recovery access.
+
+Example: keep SSH and a public HTTPS website reachable:
+
+```bash
+sudo gitgate install \
+  --provider github \
+  --repository my-org/gitgate-control \
+  --branch main \
+  --server-name ubuntu-edge-01 \
+  --firewall-mode secure \
+  --permanent-allowed-ports 22/tcp,80/tcp,443/tcp \
+  --bootstrap-token-file /root/.gitgate-secrets/bootstrap \
+  --runtime-token-file /root/.gitgate-secrets/runtime
+```
+
+If no permanent inbound ports are needed, omit `--permanent-allowed-ports`. The permanent allow-list is empty by default.
+
+Do not add a port merely because it is commonly used. Each permanent inbound port increases public visibility and attack surface. Explicit TCP/UDP ports do not open ICMP or ICMPv6.
+
+### 3.6 Verify installation and remove temporary secrets
+
+The automated Linux installer:
+
+- validates provider and repository settings;
+- validates the separate bootstrap and runtime credentials;
+- bootstraps the control repository and registers the server;
+- validates runtime read access;
+- detects and prepares the Linux firewall backend;
+- stores the runtime credential under `/etc/gitgate/`;
+- writes `/etc/gitgate/gitgate.yaml`;
+- installs `/usr/local/bin/gitgate`;
+- installs, enables and starts `gitgate.service` and `gitgate-health.service`.
+
+Check the services:
+
+```bash
+sudo systemctl status gitgate.service
+sudo systemctl status gitgate-health.service
+sudo journalctl -u gitgate.service -n 100 --no-pager
+sudo journalctl -u gitgate-health.service -n 100 --no-pager
+```
+
+After successful installation, remove the temporary token files:
+
+```bash
+sudo rm -f /root/.gitgate-secrets/bootstrap /root/.gitgate-secrets/runtime
+sudo rmdir /root/.gitgate-secrets
+```
+
+Then revoke the bootstrap token in the Git provider. The runtime token is stored by GitGate and remains necessary for repository polling.
+
+### 3.7 Recover an interrupted installation
+
+If repository bootstrap and local configuration succeeded but deployment failed, fix the reported cause and run:
+
+```bash
+sudo gitgate install --resume
+```
+
+`--resume` uses the existing configuration and runtime credential. It does not repeat bootstrap or overwrite the existing configuration.
+
+## 4. Ansible deployment
+
+The repository includes an Ansible playbook in [`deploy/ansible/`](deploy/ansible/). It uses the same supported Linux installer; it does not implement a second installation mechanism.
+
+The playbook:
+
+- copies a previously built Linux executable to a temporary location;
+- writes bootstrap and runtime credentials to root-only temporary files;
+- invokes `gitgate install` with explicit `preserve` or `secure` mode;
+- removes temporary secret files;
+- checks that both systemd services are active.
+
+Use Ansible Vault for tokens. Do not put plaintext tokens in `group_vars`, inventory, playbook source or Git history.
+
+### 4.1 Build the Linux binary
+
+On a trusted build machine:
+
+```bash
+mkdir -p deploy/ansible/files
+go build -o deploy/ansible/files/gitgate-linux-amd64 ./cmd/gitgate
+```
+
+For ARM64 Linux, build with `GOOS=linux GOARCH=arm64` and change the playbook's `gitgate_binary_local` path or output filename.
+
+The binary is now in the playbook's files directory:
+
+```text
+deploy/ansible/
+├── inventory.ini
+├── inventory.ini.example
+├── deploy-gitgate.yml
+├── vars.example.yml
+├── files/
+│   └── gitgate-linux-amd64
+├── group_vars/
+│   └── gitgate/
+│       └── vault.yml
+└── files/
+    └── gitgate-linux-amd64
+```
+
+Do not commit a secret file. The binary is not a secret, but you may choose to distribute it through your normal artifact process.
+
+### 4.2 Create encrypted Ansible variables
+
+From the Ansible controller:
+
+```bash
+mkdir -p group_vars/gitgate files
+ansible-vault create group_vars/gitgate/vault.yml
+```
+
+Enter:
+
+```yaml
+gitgate_bootstrap_token: "PASTE_BOOTSTRAP_TOKEN_HERE"
+gitgate_runtime_token: "PASTE_RUNTIME_TOKEN_HERE"
+```
+
+The file is encrypted by Ansible Vault when saved. Ensure the plaintext values are not copied into another unencrypted file.
+
+### 4.3 Inventory example
+
+`inventory.ini`:
+
+```ini
+[gitgate]
+ubuntu-edge-01 ansible_host=192.0.2.10 ansible_user=ubuntu
+```
+
+Start from [`deploy/ansible/inventory.ini.example`](deploy/ansible/inventory.ini.example).
+
+Use your actual host, SSH user and authentication configuration. The Ansible user must be able to become root (`become: true`).
+
+### 4.4 Configure the playbook
+
+Edit `deploy/ansible/vars.example.yml` or pass equivalent variables on the command line.
+
+Preserve Mode example:
+
+```yaml
+gitgate_provider: github
+gitgate_repository: my-org/gitgate-control
+gitgate_branch: main
+gitgate_server_name: ubuntu-edge-01
+gitgate_firewall_mode: preserve
+gitgate_permanent_allowed_ports: ""
+```
+
+Secure Mode example:
+
+```yaml
+gitgate_provider: github
+gitgate_repository: my-org/gitgate-control
+gitgate_branch: main
+gitgate_server_name: ubuntu-edge-01
+gitgate_firewall_mode: secure
+gitgate_permanent_allowed_ports: "22/tcp,443/tcp"
+```
+
+For Secure Mode, include the actual management port if you administer the host remotely. Do not assume SSH uses port 22.
+
+### 4.5 Run Ansible
+
+Preserve Mode:
+
+```bash
+ansible-playbook \
+  -i inventory.ini \
+  deploy/ansible/deploy-gitgate.yml \
+  --ask-vault-pass \
+  -e @deploy/ansible/vars.example.yml
+```
+
+Secure Mode: first edit `vars.example.yml` to set `gitgate_firewall_mode: secure` and the required permanent ports, then run the same command.
+
+For production, use a separate encrypted vars file or Ansible Vault ID instead of storing environment-specific values in a shared example file.
+
+The playbook is intended for Linux hosts using systemd. It is not a Windows deployment playbook. The playbook copies the executable to `/run`, then calls the installer. On a host with an existing GitGate configuration it calls `install --resume`; it does not repeat repository bootstrap or rotate the stored runtime credential.
+
+## 5. Request temporary access
+
+An access event is a YAML document containing an `events` list. Create a new file directly under `access/`, for example `access/alice.yaml`:
+
+```yaml
+events:
+  - id: "alice-2026-12-29-001"
+    targets:
+      servers:
+        - ubuntu-edge-01
+      tags: []
     access:
-      global_max_ttl: 24h
+      source_ip: "198.51.100.25"
+      protocol: tcp
+      ports:
+        - 22
+      duration: 30m
+```
 
-    firewall:
-      mode: preserve
-      backend: nftables
-      permanent_allowed_ports:
-        - protocol: tcp
-          port: 22
-        - protocol: tcp
-          port: 443
+Replace the documentation IP with the real public source IP from which the user will connect. `198.51.100.25` is a documentation-only TEST-NET address.
 
-    state:
-      path: "/var/lib/gitgate/state.jsonl"
+Fields:
 
-Important settings:
+- `id`: unique event ID. Treat accepted events as immutable; use a new ID for each new request.
+- `targets.servers`: exact inventory server names.
+- `targets.tags`: optional inventory tags; all matching active servers may be selected.
+- `access.source_ip`: one exact IPv4 or IPv6 address, not a CIDR.
+- `access.protocol`: `tcp` or `udp`.
+- `access.ports`: one or more destination ports.
+- `access.duration`: positive duration using `m`, `h` or `d`.
+
+Examples:
+
+```yaml
+# One server by name
+targets:
+  servers:
+    - ubuntu-edge-01
+  tags: []
+```
+
+```yaml
+# All active servers with a tag
+targets:
+  servers: []
+  tags:
+    - production
+```
+
+```yaml
+# Multiple ports in one event (same source IP and protocol)
+access:
+  source_ip: "198.51.100.25"
+  protocol: tcp
+  ports:
+    - 22
+    - 8443
+  duration: 1h
+```
 
-- `server.id` — stable UUIDv4 identifying the local server.
-- `repository.provider` — repository provider identifier.
-- `repository.url` — URL of the private control repository.
-- `repository.branch` — branch containing the control configuration.
-- `poll_interval` — repository polling interval.
-- `access.global_max_ttl` — local maximum grant duration.
-- `firewall.mode` — `preserve` or `secure`.
-- `firewall.backend` — Linux backend selection: `nftables`, `iptables` or `iptables-nft`.
-- `firewall.permanent_allowed_ports` — ports that remain accessible in Secure Mode.
-- `state.path` — local persistent state file.
+Supported duration examples: `15m`, `2h`, `1d`. The local maximum TTL defaults to `24h`; an event cannot exceed the server's configured maximum.
 
-The configuration loader temporarily retains support for the legacy GitHub configuration format:
+Commit and push the event to the branch configured on the server. GitGate will process it on the next polling cycle (default 30 seconds).
 
-    github:
-      repository: "organization/gitgate-control"
-      branch: main
-      poll_interval: 30s
+### Revoke access
 
-New and legacy repository settings must not be mixed in the same configuration.
+Deleting or editing an event in Git does **not** revoke an already accepted grant. The local ledger is authoritative.
 
-The Linux backend must match the firewall infrastructure prepared on the server.
-
-## Control Repository
-
-Each organization maintains one private control repository for its GitGate configuration.
-
-A typical repository layout:
-
-    gitgate-control/
-    ├── inventory.yaml
-    ├── policies.yaml
-    └── access/
-        ├── user-one.yaml
-        ├── user-two.yaml
-        └── administrator.yaml
-
-The control repository contains server inventory, access policies and access events.
-
-The public GitGate source repository and the organization's private control repository serve different purposes.
-
-The exact API and authentication requirements depend on the configured repository provider.
-
-### Server Inventory
-
-Each server has:
-
-- A unique name.
-- A UUIDv4 identifier.
-- A status.
-- Optional tags.
-
-The UUID identifies the server independently of its display name.
-
-A server marked `disabled` does not receive new grants. Existing grants are revoked through the local revocation workflow.
-
-### Access Events
-
-Access events describe requested temporary permissions.
-
-The application validates events, resolves target servers and records accepted grants locally.
-
-Previously accepted events must not be accepted again after application restart or repository polling.
-
-## Grant Lifecycle
-
-The application manages grant lifecycle through persistent local state.
-
-Supported operations include:
-
-- Grant acceptance.
-- Maximum TTL enforcement.
-- Grant activation.
-- Expiration.
-- Firewall reconciliation.
-- Disabled-server revocation.
-
-The local state store uses an append-only JSONL ledger.
-
-Grant expiration is based on the original accepted expiration timestamp. Restarting the application or polling the repository does not extend an existing grant.
-
-If firewall removal fails during revocation, the grant remains `revocation_pending`. The application retries removal during a subsequent polling cycle.
-
-After successful removal, the grant becomes `revoked`.
-
-Re-enabling a server does not restore previously revoked grants.
-
-## Platform Support
-
-### Linux
-
-Implemented firewall backends:
-
-- Native nftables.
-- iptables-legacy.
-- iptables-nft.
-
-Implemented functionality includes:
-
-- Backend detection.
-- Firewall infrastructure preparation.
-- Infrastructure validation.
-- Runtime rule creation and removal.
-- Preserve Mode.
-- Secure Mode with default-deny inbound policy.
-- Permanent allowed ports.
-- Automated and interactive installation preparation.
-- Configuration backend persistence.
-
-### Windows
-
-Windows uses Windows Defender Firewall.
-
-The Windows implementation provides runtime firewall rule management through the platform-specific firewall integration.
-
-Implemented:
-
-- Preserve Mode.
-- Runtime firewall rule management.
-
-Planned:
-
-- Secure Mode with verified default-deny inbound policy.
-- Permanent allowed ports for Secure Mode.
-- Automated Windows installation.
-- Windows service installation and lifecycle management.
-
-Linux firewall backend selection does not apply to Windows.
-
-## Security Model
-
-GitGate follows several security principles:
-
-- Exact source IP restrictions.
-- Explicit TCP and UDP protocol validation.
-- Explicit destination port validation.
-- Stable server identity.
-- Persistent grant state.
-- Maximum grant TTL.
-- Ownership markers for GitGate firewall objects.
-- Fail-closed behavior when required infrastructure is missing or invalid.
-- Separation of bootstrap and runtime credentials.
-
-GitGate does not provide a general-purpose firewall policy manager.
-
-Preserve Mode manages only GitGate-owned temporary permissions. Secure Mode establishes a controlled inbound default-deny policy on supported platforms.
-
-Firewall behavior is also affected by administrator-owned policies, operating-system configuration and other filtering mechanisms on the host. Administrators remain responsible for ensuring that required permanent services are allowed.
-
-Repository credentials must be stored using platform-appropriate secure mechanisms. They must not appear in logs, command-line arguments or diagnostic output.
-
-## Build
-
-The project uses Go modules and declares Go 1.25.0.
-
-Build all packages:
-
-    go build ./...
-
-Run tests:
-
-    go test -count=1 -timeout 30s ./...
-
-Run static analysis:
-
-    go vet ./...
-
-Format Go source:
-
-    gofmt -w .
-
-### Linux amd64
-
-PowerShell:
-
-    $env:GOOS = "linux"
-    $env:GOARCH = "amd64"
-    go build -o gitgate-linux-amd64 ./cmd/gitgate
-
-### Windows amd64
-
-PowerShell:
-
-    $env:GOOS = "windows"
-    $env:GOARCH = "amd64"
-    go build -o gitgate-windows-amd64.exe ./cmd/gitgate
-
-## Project Status
-
-The current implementation provides:
-
-- YAML configuration loading and validation.
-- Provider-independent repository reader and bootstrap interfaces.
-- GitHub repository integration.
-- GitLab repository integration, including Self-Managed.
-- Gitea repository integration.
-- Forgejo repository integration.
-- Bitbucket Cloud repository integration.
-- Server inventory validation.
-- Server identity based on UUIDv4.
-- Access event processing.
-- Persistent grant ledger.
-- Global maximum TTL enforcement.
-- Grant expiration.
-- Disabled-server revocation.
-- Windows Defender Firewall Preserve Mode integration.
-- Linux nftables backend.
-- Linux iptables-legacy backend.
-- Linux iptables-nft backend.
-- Linux firewall discovery and preparation.
-- Linux Secure Mode.
-- Permanent allowed ports for Linux Secure Mode.
-- Interactive Linux installation.
-- Non-interactive provider-independent Linux installation.
-- Separate bootstrap and runtime credential handling.
-
-Planned functionality includes:
-
-- Windows Secure Mode.
-- Complete Windows installation and service lifecycle management.
-- systemd service installation and management.
-- Uninstaller.
-- Automated application upgrades.
-- Separate GitGateHealth executable.
-- Automated release packaging.
-
-GitGate is under active development. The documentation distinguishes implemented functionality from planned features.
-
-## Documentation
-
-Architecture and implementation details are maintained in:
+To revoke all grants associated with a server, set its inventory status to `disabled`:
+
+```yaml
+servers:
+  ubuntu-edge-01:
+    id: "KEEP-THE-EXISTING-UUID"
+    status: disabled
+    tags:
+      - production
+```
+
+When that server processes the inventory update, it removes its active GitGate permissions and marks the grants revoked. Re-enabling the server does not restore those grants. A new event with a new ID is required.
+
+A separate per-event immediate revocation command is not currently exposed.
+
+## 6. Verify and troubleshoot
+
+### Services
+
+```bash
+sudo systemctl is-active gitgate.service
+sudo systemctl is-active gitgate-health.service
+sudo journalctl -u gitgate.service -n 100 --no-pager
+sudo journalctl -u gitgate-health.service -n 100 --no-pager
+```
+
+### Local state
+
+```bash
+sudo tail -n 30 /var/lib/gitgate/state.jsonl
+```
+
+Typical states include `accepted`, `active`, `expired`, `firewall_error`, `revocation_pending` and `revoked`.
+
+### Firewall
+
+For nftables and iptables-nft:
+
+```bash
+sudo nft -a list ruleset
+sudo nft list table inet gitgate
+```
+
+For iptables:
+
+```bash
+sudo iptables-save
+sudo ip6tables-save
+```
+
+With the `iptables-nft` backend, GitGate rules may be visible in the `inet gitgate` nftables table rather than as ordinary iptables rules.
+
+### Common issues
+
+| Symptom | Check |
+|---|---|
+| Git provider returns 401/403 | Token expiration, repository selection, resource owner, organization approval and permissions |
+| Bootstrap validation fails | Bootstrap token needs repository write access |
+| Runtime validation fails | Runtime token needs repository read access |
+| Server does not receive an event | Correct branch, YAML extension, file directly under `access/`, exact server name/tag and valid YAML |
+| Grant active but rule not visible in `iptables-save` | Inspect `nft list ruleset` and the configured backend |
+| Event removed but rule remains | Expected for an accepted grant; disable the server to revoke all grants |
+| Secure Mode cuts off SSH | Use console recovery; configure the correct SSH port before activating Secure Mode |
+| Deployment failed after config was written | Resolve the error and run `sudo gitgate install --resume` |
+
+## Runtime paths on Linux
+
+| Purpose | Path |
+|---|---|
+| Executable | `/usr/local/bin/gitgate` |
+| Configuration | `/etc/gitgate/gitgate.yaml` |
+| Runtime token (GitHub) | `/etc/gitgate/github.token` |
+| Runtime token (other providers) | `/etc/gitgate/<provider>.token` |
+| State ledger | `/var/lib/gitgate/state.jsonl` |
+| Heartbeat | `/var/lib/gitgate/state.jsonl.heartbeat` |
+| Main systemd unit | `/etc/systemd/system/gitgate.service` |
+| Health systemd unit | `/etc/systemd/system/gitgate-health.service` |
+
+The configuration and runtime token are protected by restrictive permissions. Do not make them readable by ordinary users.
+
+## Windows status
+
+Windows Defender Firewall runtime integration and Windows Credential Manager credential storage are present in the codebase. The current automated `gitgate install` and `--resume` deployment workflow is Linux-only. A complete supported Windows installation procedure — including safe provisioning for the LocalSystem service identity, service registration, upgrades and uninstall — is not yet available.
+
+Do not use Linux token-file commands on Windows, and do not assume a credential saved by an interactive administrator is automatically available to a LocalSystem service. The control-repository YAML format itself is platform-neutral.
+
+## CLI reference
+
+```bash
+gitgate --help
+gitgate install --help
+```
+
+Main commands:
+
+| Command | Purpose |
+|---|---|
+| `gitgate install` | Interactive Linux installation preparation |
+| `gitgate install --provider ...` | Non-interactive Linux install and systemd deployment |
+| `gitgate install --resume` | Resume an interrupted Linux deployment |
+| `gitgate service --config PATH` | Run the main service |
+| `gitgate health-service --config PATH` | Run the independent health watchdog |
+
+Automated install options:
+
+| Option | Purpose |
+|---|---|
+| `--provider` | `github`, `gitlab`, `gitea`, `forgejo`, `bitbucket` |
+| `--repository` | GitHub `owner/repository`; absolute URL for other providers |
+| `--branch` | Control repository branch; default `main` |
+| `--server-name` | Inventory name; defaults to system hostname |
+| `--firewall-mode` | Required: `preserve` or `secure` |
+| `--permanent-allowed-ports` | Comma-separated ports such as `22/tcp,443/tcp` |
+| `--bootstrap-token-file` | File containing temporary read/write token |
+| `--runtime-token-file` | File containing runtime read-only token |
+| `--config` | Automated install requires `/etc/gitgate/gitgate.yaml` |
+| `--resume` | Retry deployment using existing config and credential |
+
+Token file permissions on Linux must not grant group or other access. Tokens are read from files and are never accepted as command-line values.
+
+## Security model and limitations
+
+- GitGate is a firewall access manager, not an application authentication system.
+- Use strong authentication on the protected service even when GitGate controls its port.
+- Use exact source IP addresses and short grant durations.
+- Keep the runtime repository token read-only and repository-scoped.
+- Revoke the bootstrap token after installation.
+- Preserve Mode does not close unrelated ports.
+- Secure Mode changes inbound firewall policy and must be planned carefully.
+- GitGate does not protect a compromised client or server.
+- GitGate does not inspect application payloads or replace endpoint security.
+- The trust model assumes that control-repository administrators and users allowed to create access events are trusted.
+
+## Build and test
+
+The project declares Go 1.25.0 in `go.mod`.
+
+```bash
+go build ./...
+go test -count=1 -timeout 30s ./...
+go vet ./...
+```
+
+## Architecture documentation
 
 - [`docs/architecture/04-configuration.md`](docs/architecture/04-configuration.md)
+- [`docs/architecture/05-event-model.md`](docs/architecture/05-event-model.md)
 - [`docs/architecture/06-firewall-integration.md`](docs/architecture/06-firewall-integration.md)
+- [`docs/architecture/07-access-lifecycle.md`](docs/architecture/07-access-lifecycle.md)
 - [`docs/architecture/09-linux-platform.md`](docs/architecture/09-linux-platform.md)
 - [`docs/architecture/10-windows-platform.md`](docs/architecture/10-windows-platform.md)
-- [`docs/architecture/11-build-and-release.md`](docs/architecture/11-build-and-release.md)
 
 ## License
 
-See the repository license file.
+See [LICENSE](LICENSE).
